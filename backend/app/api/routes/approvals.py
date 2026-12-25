@@ -1,0 +1,489 @@
+﻿from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from app.api.dependencies import get_current_user
+from app.api.permissions import require_permission
+from app.db.database import get_db
+from app.models import (
+    User,
+    UserRole,
+    ApprovalWorkflow,
+    ApprovalStep,
+    ApprovalInstance,
+    ApprovalAction,
+    StaffRequest,
+    ResourceRequisition,
+    EventApproval,
+)
+from app.schemas.approval import (
+    ApprovalWorkflowCreate,
+    ApprovalInstanceCreate,
+    ApprovalActionCreate,
+)
+from app.services.notifications import create_notification
+
+router = APIRouter(
+    prefix="/api/v1/approvals",
+    tags=["Configurable Approval Workflows"],
+)
+
+SUBJECT_MODELS = {
+    "STAFF_REQUEST": (StaffRequest, "request_id"),
+    "REQUISITION": (ResourceRequisition, "requisition_id"),
+    "EVENT": (EventApproval, "event_id"),
+}
+
+
+def get_subject(db: Session, subject_type: str, subject_id: int):
+    subject_info = SUBJECT_MODELS.get(subject_type.upper())
+
+    if not subject_info:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported approval subject type.",
+        )
+
+    model, id_field = subject_info
+    subject = db.query(model).filter(
+        getattr(model, id_field) == subject_id
+    ).first()
+
+    if not subject:
+        raise HTTPException(status_code=404, detail="Subject not found.")
+
+    return subject
+
+
+def notify_step_approvers(db: Session, step: ApprovalStep, instance_id: int):
+    recipients = []
+
+    if step.approver_user_id:
+        recipients = [step.approver_user_id]
+
+    elif step.approver_role_id:
+        query = (
+            db.query(User)
+            .join(UserRole, UserRole.user_id == User.user_id)
+            .filter(
+                UserRole.role_id == step.approver_role_id,
+                User.account_status == "ACTIVE",
+            )
+        )
+
+        if step.department_id:
+            query = query.filter(
+                User.department_id == step.department_id
+            )
+
+        recipients = [user.user_id for user in query.all()]
+
+    for recipient_id in recipients:
+        create_notification(
+            db=db,
+            recipient_id=recipient_id,
+            title="Approval Required",
+            message=f"Approval instance #{instance_id} is awaiting your action.",
+            related_module="APPROVAL",
+            related_record_id=instance_id,
+        )
+
+
+@router.post("/workflows", status_code=201)
+def create_workflow(
+    data: ApprovalWorkflowCreate,
+    current_user: User = Depends(require_permission("USER_CREATE")),
+    db: Session = Depends(get_db),
+):
+    module_code = data.module_code.upper()
+
+    if module_code not in SUBJECT_MODELS:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid module code.",
+        )
+
+    orders = [step.step_order for step in data.steps]
+
+    if len(orders) != len(set(orders)):
+        raise HTTPException(
+            status_code=400,
+            detail="Approval step orders must be unique.",
+        )
+
+    for step in data.steps:
+        if bool(step.approver_user_id) == bool(step.approver_role_id):
+            raise HTTPException(
+                status_code=400,
+                detail="Each step must specify either an approver user or an approver role.",
+            )
+
+    workflow = ApprovalWorkflow(
+        workflow_name=data.workflow_name,
+        module_code=module_code,
+        description=data.description,
+        created_by=current_user.user_id,
+    )
+
+    db.add(workflow)
+    db.flush()
+
+    for step_data in sorted(data.steps, key=lambda item: item.step_order):
+        step = ApprovalStep(
+            workflow_id=workflow.workflow_id,
+            step_order=step_data.step_order,
+            step_name=step_data.step_name,
+            approver_role_id=step_data.approver_role_id,
+            approver_user_id=step_data.approver_user_id,
+            department_id=step_data.department_id,
+            is_mandatory=step_data.is_mandatory,
+        )
+        db.add(step)
+
+    db.commit()
+    db.refresh(workflow)
+
+    return {
+        "message": "Approval workflow created successfully.",
+        "workflow_id": workflow.workflow_id,
+        "workflow_name": workflow.workflow_name,
+        "module_code": workflow.module_code,
+    }
+
+
+@router.get("/workflows")
+def list_workflows(
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    workflows = (
+        db.query(ApprovalWorkflow)
+        .order_by(ApprovalWorkflow.workflow_id.desc())
+        .all()
+    )
+
+    return [
+        {
+            "workflow_id": workflow.workflow_id,
+            "workflow_name": workflow.workflow_name,
+            "module_code": workflow.module_code,
+            "description": workflow.description,
+            "is_active": workflow.is_active,
+            "steps": [
+                {
+                    "step_id": step.step_id,
+                    "step_order": step.step_order,
+                    "step_name": step.step_name,
+                    "approver_role_id": step.approver_role_id,
+                    "approver_user_id": step.approver_user_id,
+                    "department_id": step.department_id,
+                    "is_mandatory": step.is_mandatory,
+                }
+                for step in (
+                    db.query(ApprovalStep)
+                    .filter(ApprovalStep.workflow_id == workflow.workflow_id)
+                    .order_by(ApprovalStep.step_order)
+                    .all()
+                )
+            ],
+        }
+        for workflow in workflows
+    ]
+
+
+@router.post("/instances", status_code=201)
+def start_approval(
+    data: ApprovalInstanceCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    subject_type = data.subject_type.upper()
+
+    workflow = (
+        db.query(ApprovalWorkflow)
+        .filter(
+            ApprovalWorkflow.workflow_id == data.workflow_id,
+            ApprovalWorkflow.is_active.is_(True),
+            ApprovalWorkflow.module_code == subject_type,
+        )
+        .first()
+    )
+
+    if not workflow:
+        raise HTTPException(
+            status_code=404,
+            detail="Active workflow not found for this module.",
+        )
+
+    subject = get_subject(db, subject_type, data.subject_id)
+
+    if subject.user_id != current_user.user_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only initiate approval for your own submission.",
+        )
+
+    if subject.status != "PENDING":
+        raise HTTPException(
+            status_code=400,
+            detail="Only pending submissions can enter an approval workflow.",
+        )
+
+    existing = (
+        db.query(ApprovalInstance)
+        .filter(
+            ApprovalInstance.subject_type == subject_type,
+            ApprovalInstance.subject_id == data.subject_id,
+            ApprovalInstance.approval_status == "IN_PROGRESS",
+        )
+        .first()
+    )
+
+    if existing:
+        raise HTTPException(
+            status_code=400,
+            detail="An approval workflow is already in progress for this submission.",
+        )
+
+    first_step = (
+        db.query(ApprovalStep)
+        .filter(ApprovalStep.workflow_id == workflow.workflow_id)
+        .order_by(ApprovalStep.step_order)
+        .first()
+    )
+
+    if not first_step:
+        raise HTTPException(
+            status_code=400,
+            detail="This workflow has no approval steps.",
+        )
+
+    instance = ApprovalInstance(
+        workflow_id=workflow.workflow_id,
+        subject_type=subject_type,
+        subject_id=data.subject_id,
+        current_step_id=first_step.step_id,
+        initiated_by=current_user.user_id,
+        approval_status="IN_PROGRESS",
+    )
+
+    db.add(instance)
+    db.flush()
+
+    notify_step_approvers(db, first_step, instance.instance_id)
+
+    db.commit()
+    db.refresh(instance)
+
+    return {
+        "message": "Approval workflow started.",
+        "instance_id": instance.instance_id,
+        "current_step": first_step.step_name,
+        "approval_status": instance.approval_status,
+    }
+
+
+@router.get("/instances")
+def list_instances(
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    instances = (
+        db.query(ApprovalInstance)
+        .order_by(ApprovalInstance.instance_id.desc())
+        .all()
+    )
+
+    return [
+        {
+            "instance_id": item.instance_id,
+            "workflow_id": item.workflow_id,
+            "subject_type": item.subject_type,
+            "subject_id": item.subject_id,
+            "current_step_id": item.current_step_id,
+            "initiated_by": item.initiated_by,
+            "approval_status": item.approval_status,
+            "started_at": item.started_at,
+            "completed_at": item.completed_at,
+        }
+        for item in instances
+    ]
+
+
+@router.post("/instances/{instance_id}/action")
+def take_approval_action(
+    instance_id: int,
+    data: ApprovalActionCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    action_type = data.action_type.upper()
+
+    if action_type not in {"APPROVED", "REJECTED", "COMMENTED"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Action must be APPROVED, REJECTED, or COMMENTED.",
+        )
+
+    instance = (
+        db.query(ApprovalInstance)
+        .filter(ApprovalInstance.instance_id == instance_id)
+        .with_for_update()
+        .first()
+    )
+
+    if not instance:
+        raise HTTPException(status_code=404, detail="Approval instance not found.")
+
+    if instance.approval_status != "IN_PROGRESS":
+        raise HTTPException(
+            status_code=400,
+            detail="This approval workflow is already completed.",
+        )
+
+    step = (
+        db.query(ApprovalStep)
+        .filter(ApprovalStep.step_id == instance.current_step_id)
+        .first()
+    )
+
+    if not step:
+        raise HTTPException(status_code=400, detail="Current approval step not found.")
+
+    if step.approver_user_id:
+        authorized = step.approver_user_id == current_user.user_id
+    else:
+        authorized = (
+            db.query(UserRole)
+            .filter(
+                UserRole.user_id == current_user.user_id,
+                UserRole.role_id == step.approver_role_id,
+            )
+            .first()
+            is not None
+        )
+
+    if step.department_id and current_user.department_id != step.department_id:
+        authorized = False
+
+    if not authorized:
+        raise HTTPException(
+            status_code=403,
+            detail="You are not authorized to act on this approval step.",
+        )
+
+    action = ApprovalAction(
+        instance_id=instance.instance_id,
+        step_id=step.step_id,
+        acted_by=current_user.user_id,
+        action_type=action_type,
+        comments=data.comments,
+    )
+
+    db.add(action)
+
+    if action_type == "COMMENTED":
+        db.commit()
+        return {"message": "Comment added successfully."}
+
+    subject = get_subject(db, instance.subject_type, instance.subject_id)
+
+    if action_type == "REJECTED":
+        instance.approval_status = "REJECTED"
+        instance.completed_at = datetime.now()
+        subject.status = "REJECTED"
+
+        if hasattr(subject, "reviewed_by"):
+            subject.reviewed_by = current_user.user_id
+
+        if data.comments:
+            subject.remarks = data.comments
+
+        create_notification(
+            db=db,
+            recipient_id=instance.initiated_by,
+            title="Approval Rejected",
+            message=f"Your {instance.subject_type.lower()} submission has been rejected.",
+            related_module="APPROVAL",
+            related_record_id=instance.instance_id,
+        )
+
+    else:
+        next_step = (
+            db.query(ApprovalStep)
+            .filter(
+                ApprovalStep.workflow_id == instance.workflow_id,
+                ApprovalStep.step_order > step.step_order,
+            )
+            .order_by(ApprovalStep.step_order)
+            .first()
+        )
+
+        if next_step:
+            instance.current_step_id = next_step.step_id
+            notify_step_approvers(db, next_step, instance.instance_id)
+
+        else:
+            instance.approval_status = "APPROVED"
+            instance.completed_at = datetime.now()
+            subject.status = "APPROVED"
+
+            if hasattr(subject, "reviewed_by"):
+                subject.reviewed_by = current_user.user_id
+
+            if data.comments:
+                subject.remarks = data.comments
+
+            create_notification(
+                db=db,
+                recipient_id=instance.initiated_by,
+                title="Approval Completed",
+                message=f"Your {instance.subject_type.lower()} submission has been approved.",
+                related_module="APPROVAL",
+                related_record_id=instance.instance_id,
+            )
+
+    db.commit()
+
+    return {
+        "message": "Approval action recorded successfully.",
+        "action": action_type,
+        "approval_status": instance.approval_status,
+        "current_step_id": instance.current_step_id,
+    }
+
+
+@router.get("/instances/{instance_id}/history")
+def get_approval_history(
+    instance_id: int,
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    instance = (
+        db.query(ApprovalInstance)
+        .filter(ApprovalInstance.instance_id == instance_id)
+        .first()
+    )
+
+    if not instance:
+        raise HTTPException(status_code=404, detail="Approval instance not found.")
+
+    actions = (
+        db.query(ApprovalAction)
+        .filter(ApprovalAction.instance_id == instance_id)
+        .order_by(ApprovalAction.action_at)
+        .all()
+    )
+
+    return [
+        {
+            "action_id": item.action_id,
+            "step_id": item.step_id,
+            "acted_by": item.acted_by,
+            "action_type": item.action_type,
+            "comments": item.comments,
+            "action_at": item.action_at,
+        }
+        for item in actions
+    ]

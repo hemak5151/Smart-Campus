@@ -1,55 +1,44 @@
 
-import sys
-from pathlib import Path
-import getpass
-
-# Add backend root directory to Python import path.
-BACKEND_DIR = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(BACKEND_DIR))
+from sqlalchemy import text
 
 from app.db.database import SessionLocal
-from app.models import User
 from app.services.security import hash_password
 
 
-def main():
-    db = SessionLocal()
+email = "hemakumar5151@gmail.com"
+new_password = input("Enter your new password: ")
 
-    try:
-        email = input("Administrator email: ").strip().lower()
+if len(new_password) < 12:
+    raise ValueError("Password must contain at least 12 characters.")
 
-        user = db.query(User).filter(User.email == email).first()
+db = SessionLocal()
 
-        if not user:
-            print("Administrator account not found.")
-            return
+try:
+    result = db.execute(
+        text("""
+            UPDATE users
+            SET password_hash = :password,
+                failed_login_attempts = 0,
+                locked_until = NULL
+            WHERE email = :email
+        """),
+        {
+            "password": hash_password(new_password),
+            "email": email,
+        },
+    )
 
-        password = getpass.getpass("Enter new password: ")
-        confirm = getpass.getpass("Confirm new password: ")
+    if result.rowcount != 1:
+        raise ValueError("Expected exactly one Administrator account.")
 
-        if len(password) < 12:
-            print("Password must contain at least 12 characters.")
-            return
+    db.commit()
+    print("Password updated successfully.")
+    print("Failed login attempts reset.")
+    print("Temporary account lock cleared.")
 
-        if password != confirm:
-            print("Passwords do not match.")
-            return
+except Exception:
+    db.rollback()
+    raise
 
-        user.password_hash = hash_password(password)
-        user.failed_login_attempts = 0
-        user.locked_until = None
-
-        db.commit()
-
-        print("Administrator password updated successfully.")
-
-    except Exception as error:
-        db.rollback()
-        print("Password update failed:", error)
-
-    finally:
-        db.close()
-
-
-if __name__ == "__main__":
-    main()
+finally:
+    db.close()

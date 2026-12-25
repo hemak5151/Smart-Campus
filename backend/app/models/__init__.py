@@ -1,4 +1,3 @@
-
 from app.models.auth import (
     Department,
     User,
@@ -6,6 +5,18 @@ from app.models.auth import (
     Permission,
     UserRole,
     RolePermission,
+    Building,
+    Room,
+    RoomBooking,
+    StaffRequest,
+    MaintenanceComplaint,
+    EventApproval,
+    ResourceRequisition,
+    Notification,
+    ApprovalWorkflow,
+    ApprovalStep,
+    ApprovalInstance,
+    ApprovalAction,
 )
 
 __all__ = [
@@ -15,4 +26,16 @@ __all__ = [
     "Permission",
     "UserRole",
     "RolePermission",
+    "Building",
+    "Room",
+    "RoomBooking",
+    "StaffRequest",
+    "MaintenanceComplaint",
+    "EventApproval",
+    "ResourceRequisition",
+    "Notification",
+    "ApprovalWorkflow",
+    "ApprovalStep",
+    "ApprovalInstance",
+    "ApprovalAction",
 ]

@@ -11,6 +11,7 @@ from app.schemas.department import (
     DepartmentResponse,
     DepartmentListResponse,
 )
+from app.services.notifications import create_notification
 
 router = APIRouter(
     prefix="/api/v1/departments",

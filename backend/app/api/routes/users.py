@@ -11,7 +11,7 @@ from app.models import User, UserRole
 from app.api.permissions import require_permission
 from app.schemas.user import UserListItem, UserListResponse
 from app.schemas.user import UserDetailResponse
-
+from app.services.notifications import create_notification
 router = APIRouter(
     prefix="/api/v1/users",
     tags=["User Management"]

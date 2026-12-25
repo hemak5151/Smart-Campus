@@ -17,6 +17,7 @@ from app.services.security import (
     verify_password,
     create_access_token,
 )
+from app.services.notifications import create_notification
 
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
