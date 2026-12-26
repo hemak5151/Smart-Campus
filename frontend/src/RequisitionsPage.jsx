@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import "./RequisitionsPage.css";
 
 const API_BASE = "http://127.0.0.1:8000/api/v1";
@@ -160,7 +160,7 @@ function RequisitionsPage({ token, canReview }) {
                 <option value="STATIONERY">Stationery</option>
                 <option value="SOFTWARE">Software</option>
                 <option value="FURNITURE">Furniture</option>
-                <option value="LAB_RESOURCE">Laboratory Resource</option>
+                <option value="LABORATORY">Laboratory Resource</option>
                 <option value="OTHER">Other</option>
               </select>
             </label>
@@ -332,3 +332,4 @@ function RequisitionsPage({ token, canReview }) {
 }
 
 export default RequisitionsPage;
+
