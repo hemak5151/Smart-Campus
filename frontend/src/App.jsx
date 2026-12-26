@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import "./App.css";
 import UsersPage from "./UsersPage";
+import DepartmentsPage from "./DepartmentsPage";
 const API_BASE = "http://127.0.0.1:8000/api/v1";
 const TOKEN_KEY = "smart_campus_token";
 
@@ -389,7 +390,14 @@ function App() {
         </header>
 
         <main className="content-area">
-          {activePage === "User Management" ? (
+          {activePage === "Departments" ? (
+            <DepartmentsPage token={localStorage.getItem(TOKEN_KEY)} />
+          ) : activePage === "User Management" ? (
+            <UsersPage
+              token={localStorage.getItem(TOKEN_KEY)}
+              currentUserId={user.user_id}
+            />
+          ) : isOverview ? (
             <UsersPage
               token={localStorage.getItem(TOKEN_KEY)}
               currentUserId={user.user_id}
