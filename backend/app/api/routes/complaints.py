@@ -3,7 +3,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
-from app.api.permissions import require_permission
+from app.api.permissions import (
+    require_permission,
+    require_complaint_assignment_access,
+)
 from app.db.database import get_db
 from app.models import MaintenanceComplaint, User
 from app.schemas.complaint import (
@@ -82,7 +85,7 @@ def get_all_complaints(
 def assign_complaint(
     complaint_id: int,
     data: ComplaintAssignment,
-    current_user: User = Depends(require_permission("USER_UPDATE")),
+    current_user: User = Depends(require_complaint_assignment_access()),
     db: Session = Depends(get_db),
 ):
     complaint = db.query(MaintenanceComplaint).filter(
@@ -114,7 +117,6 @@ def update_complaint_status(
     complaint_id: int,
     data: ComplaintStatusUpdate,
     current_user: User = Depends(require_permission("USER_UPDATE")),
-    db: Session = Depends(get_db),
 ):
     complaint = db.query(MaintenanceComplaint).filter(
         MaintenanceComplaint.complaint_id == complaint_id
