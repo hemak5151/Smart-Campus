@@ -3,6 +3,8 @@ import "./App.css";
 import UsersPage from "./UsersPage";
 import DepartmentsPage from "./DepartmentsPage";
 import BookingsPage from "./BookingsPage";
+import StaffRequestsPage from "./StaffRequestsPage";
+import RequisitionsPage from "./RequisitionsPage";
 const API_BASE = "http://127.0.0.1:8000/api/v1";
 const TOKEN_KEY = "smart_campus_token";
 
@@ -42,9 +44,10 @@ const navigation = {
   ],
   STAFF: [
     ["Overview", "LayoutDashboard"],
-    ["My Requests", "ClipboardList"],
-    ["Complaints", "Wrench"],
-    ["My Tasks", "ListChecks"],
+    ["My Requests", "FileText"],
+    ["Complaints", "AlertCircle"],
+    ["Requisitions", "ShoppingCart"],
+    ["My Tasks", "ClipboardList"],
     ["Notifications", "Bell"],
   ],
 };
@@ -219,6 +222,7 @@ function App() {
             <div className="brand-icon">SC</div>
             <span>Smart Campus</span>
           </div>
+
           <div className="visual-content">
             <p className="eyebrow">INTEGRATED CAMPUS MANAGEMENT</p>
             <h1>
@@ -230,6 +234,7 @@ function App() {
               through one connected platform.
             </p>
           </div>
+
           <p className="visual-footer">
             Simplifying campus operations through technology.
           </p>
@@ -266,6 +271,7 @@ function App() {
                   autoComplete="current-password"
                   required
                 />
+
                 <button
                   type="button"
                   className="show-password"
@@ -294,9 +300,10 @@ function App() {
 
   const roles = user.roles || [];
   const roleCodes = roles.map((role) => role.role_code);
-  const primaryRole = roleCodes[0] || "STAFF";
   const roleName = roles.map((role) => role.role_name).join(", ") || "User";
+
   const menuItems = roleCodes.flatMap((code) => navigation[code] || []);
+
   const uniqueMenuItems = menuItems.filter(
     (item, index, array) =>
       array.findIndex((entry) => entry[0] === item[0]) === index,
@@ -307,6 +314,7 @@ function App() {
   }
 
   const selectedPage = uniqueMenuItems.find((item) => item[0] === activePage);
+
   const isOverview = activePage === "Overview";
 
   return (
@@ -329,6 +337,7 @@ function App() {
         </div>
 
         <div className="sidebar-section-label">MAIN MENU</div>
+
         <nav className="sidebar-nav">
           {uniqueMenuItems.map(([label, icon]) => (
             <button
@@ -351,11 +360,13 @@ function App() {
             <div className="avatar">
               {user.full_name?.charAt(0)?.toUpperCase()}
             </div>
+
             <div className="sidebar-user-info">
               <strong>{user.full_name}</strong>
               <span>{roleName}</span>
             </div>
           </div>
+
           <button className="sidebar-logout" onClick={handleLogout}>
             ↪ <span>Sign out</span>
           </button>
@@ -371,11 +382,13 @@ function App() {
           >
             ☰
           </button>
+
           <div className="breadcrumb">
             <span>Smart Campus</span>
             <span className="breadcrumb-separator">/</span>
             <strong>{activePage}</strong>
           </div>
+
           <div className="topbar-right">
             <div className="topbar-date">
               {new Date().toLocaleDateString("en-IN", {
@@ -384,6 +397,7 @@ function App() {
                 year: "numeric",
               })}
             </div>
+
             <div className="topbar-avatar">
               {user.full_name?.charAt(0)?.toUpperCase()}
             </div>
@@ -391,7 +405,17 @@ function App() {
         </header>
 
         <main className="content-area">
-          {activePage === "Room & Lab Booking" ? (
+          {activePage === "Staff Requests" ? (
+            <StaffRequestsPage
+              token={localStorage.getItem(TOKEN_KEY)}
+              canReview={true}
+            />
+          ) : activePage === "My Requests" ? (
+            <StaffRequestsPage
+              token={localStorage.getItem(TOKEN_KEY)}
+              canReview={false}
+            />
+          ) : activePage === "Room & Lab Booking" ? (
             <BookingsPage
               token={localStorage.getItem(TOKEN_KEY)}
               currentUserId={user.user_id}
@@ -404,10 +428,16 @@ function App() {
               token={localStorage.getItem(TOKEN_KEY)}
               currentUserId={user.user_id}
             />
-          ) : isOverview ? (
-            <UsersPage
+          ) : activePage === "Requisitions" ? (
+            <RequisitionsPage
               token={localStorage.getItem(TOKEN_KEY)}
-              currentUserId={user.user_id}
+              canReview={user.roles?.some(
+                (role) =>
+                  ["ADMIN", "HOD"].includes(role.role_code) ||
+                  ["Administrator", "Head of Department"].includes(
+                    role.role_name,
+                  ),
+              )}
             />
           ) : isOverview ? (
             <>
@@ -417,6 +447,7 @@ function App() {
                   <h1>Welcome, {user.full_name?.split(" ")[0]}</h1>
                   <p>Here's what's happening across your campus.</p>
                 </div>
+
                 <span className="role-chip">{roleName}</span>
               </div>
 
@@ -437,6 +468,7 @@ function App() {
                       <div className={`stat-icon ${card.color}`}>
                         {iconSymbol(card.icon)}
                       </div>
+
                       <div className="stat-label">{card.label}</div>
                       <div className="stat-value">{summary[card.key] ?? 0}</div>
                     </article>
@@ -456,18 +488,22 @@ function App() {
 
                 <article className="account-card">
                   <h2>Account Overview</h2>
+
                   <div className="account-detail">
                     <span>Name</span>
                     <strong>{user.full_name}</strong>
                   </div>
+
                   <div className="account-detail">
                     <span>Email</span>
                     <strong>{user.email}</strong>
                   </div>
+
                   <div className="account-detail">
                     <span>Department ID</span>
                     <strong>{user.department_id ?? "Not assigned"}</strong>
                   </div>
+
                   <div className="account-detail">
                     <span>Status</span>
                     <strong className="active-status">
@@ -486,6 +522,7 @@ function App() {
                 This module is scheduled for frontend implementation. Its
                 backend APIs are part of the Smart Campus system.
               </p>
+
               <button
                 className="back-dashboard-button"
                 onClick={() => setActivePage("Overview")}
