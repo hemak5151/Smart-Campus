@@ -5,6 +5,8 @@ import DepartmentsPage from "./DepartmentsPage";
 import BookingsPage from "./BookingsPage";
 import StaffRequestsPage from "./StaffRequestsPage";
 import RequisitionsPage from "./RequisitionsPage";
+import EventsPage from "./EventsPage";
+
 const API_BASE = "http://127.0.0.1:8000/api/v1";
 const TOKEN_KEY = "smart_campus_token";
 
@@ -49,6 +51,7 @@ const navigation = {
     ["Requisitions", "ShoppingCart"],
     ["My Tasks", "ClipboardList"],
     ["Notifications", "Bell"],
+    ["Events", "Calendar"],
   ],
 };
 
@@ -430,6 +433,17 @@ function App() {
             />
           ) : activePage === "Requisitions" ? (
             <RequisitionsPage
+              token={localStorage.getItem(TOKEN_KEY)}
+              canReview={user.roles?.some(
+                (role) =>
+                  ["ADMIN", "HOD"].includes(role.role_code) ||
+                  ["Administrator", "Head of Department"].includes(
+                    role.role_name,
+                  ),
+              )}
+            />
+          ) : ["Events", "Event Approvals"].includes(activePage) ? (
+            <EventsPage
               token={localStorage.getItem(TOKEN_KEY)}
               canReview={user.roles?.some(
                 (role) =>
