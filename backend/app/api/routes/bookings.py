@@ -22,11 +22,7 @@ router = APIRouter(prefix="/api/v1", tags=["Room Booking"])
 
 # -------------------- ROOM APIs --------------------
 
-@router.post(
-    "/rooms/",
-    response_model=RoomResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+
 @router.post(
     "/rooms/",
     response_model=RoomResponse,
@@ -125,6 +121,11 @@ def create_booking(
     room = db.query(Room).filter(
         Room.room_id == data.room_id
     ).first()
+    if not room:
+        raise HTTPException(
+            status_code=404,
+            detail="Room not found.",
+        )
 
     if (
         not room.is_available
