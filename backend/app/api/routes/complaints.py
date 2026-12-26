@@ -151,3 +151,71 @@ def update_complaint_status(
     db.commit()
     db.refresh(complaint)
     return complaint
+
+# -------------------- MY TASKS APIs --------------------
+
+@router.get("/my-tasks", response_model=list[ComplaintResponse])
+def get_my_tasks(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(MaintenanceComplaint)
+        .filter(
+            MaintenanceComplaint.assigned_to == current_user.user_id
+        )
+        .order_by(MaintenanceComplaint.created_at.desc())
+        .all()
+    )
+
+
+@router.patch(
+    "/my-tasks/{complaint_id}/status",
+    response_model=ComplaintResponse,
+)
+def update_my_task_status(
+    complaint_id: int,
+    data: ComplaintStatusUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    complaint = db.query(MaintenanceComplaint).filter(
+        MaintenanceComplaint.complaint_id == complaint_id,
+        MaintenanceComplaint.assigned_to == current_user.user_id,
+    ).first()
+
+    if complaint is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Assigned task not found.",
+        )
+
+    new_status = data.status.upper()
+
+    allowed_transitions = {
+        "OPEN": {"IN_PROGRESS"},
+        "IN_PROGRESS": {"RESOLVED"},
+    }
+
+    if new_status not in allowed_transitions.get(complaint.status, set()):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot change task status from {complaint.status} to {new_status}.",
+        )
+
+    complaint.status = new_status
+    complaint.remarks = data.remarks
+
+    create_notification(
+        db=db,
+        recipient_id=complaint.user_id,
+        title="Maintenance Task Update",
+        message=f"Your complaint '{complaint.subject}' is now {new_status.lower()}.",
+        related_module="COMPLAINT",
+        related_record_id=complaint.complaint_id,
+    )
+
+    db.commit()
+    db.refresh(complaint)
+
+    return complaint

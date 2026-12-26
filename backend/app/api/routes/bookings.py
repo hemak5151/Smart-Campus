@@ -28,7 +28,6 @@ router = APIRouter(prefix="/api/v1", tags=["Room Booking"])
 
 # -------------------- ROOM APIs --------------------
 
-
 @router.post(
     "/rooms/",
     response_model=RoomResponse,
@@ -100,7 +99,6 @@ def get_rooms(
 
 # -------------------- BOOKING APIs --------------------
 
-
 @router.post(
     "/bookings/",
     response_model=BookingResponse,
@@ -108,7 +106,7 @@ def get_rooms(
 )
 def create_booking(
     data: BookingCreate,
-    current_user: User = Depends(require_permission("USER_CREATE")),
+    current_user: User = Depends(require_permission("BOOKING_CREATE")),
     db: Session = Depends(get_db),
 ):
     if data.end_time <= data.start_time:
@@ -146,17 +144,10 @@ def create_booking(
             detail="This room is currently unavailable.",
         )
 
-    user = db.query(User).filter(
-        User.user_id == data.user_id
-    ).first()
+    # Use the authenticated user instead of trusting the client-supplied user_id.
+    
+    user_id = current_user.user_id
 
-    if not user:
-        raise HTTPException(
-            status_code=404,
-            detail="User not found.",
-        )
-
-    # Check for overlapping pending or approved bookings.
     conflict = db.query(RoomBooking).filter(
         RoomBooking.room_id == data.room_id,
         func.date(RoomBooking.booking_date) == data.booking_date.date(),
@@ -173,7 +164,7 @@ def create_booking(
                 resource_id=None,
                 conflict_type="ROOM",
                 conflict_description=(
-                    f"Booking attempt by user {data.user_id} for room "
+                    f"Booking attempt by user {user_id} for room "
                     f"{data.room_id} on {data.booking_date.date()} "
                     f"from {data.start_time.time()} to {data.end_time.time()} "
                     f"conflicts with booking {conflict.booking_id}."
@@ -191,7 +182,7 @@ def create_booking(
 
     booking = RoomBooking(
         room_id=data.room_id,
-        user_id=data.user_id,
+        user_id=user_id,
         booking_date=data.booking_date,
         start_time=data.start_time,
         end_time=data.end_time,
@@ -300,7 +291,6 @@ def update_booking_status(
 
 
 # -------------------- BOOKING CONFLICT APIs --------------------
-
 
 @router.get(
     "/booking-conflicts/",

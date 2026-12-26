@@ -1,6 +1,7 @@
 ﻿import csv
 import io
-from datetime import date
+
+from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -8,7 +9,15 @@ from sqlalchemy.orm import Session
 
 from app.api.permissions import require_permission
 from app.db.database import get_db
-from app.models import Room, RoomBooking, User
+from app.models import (
+    Room,
+    RoomBooking,
+    User,
+    StaffRequest,
+    MaintenanceComplaint,
+    ResourceRequisition,
+    EventApproval,
+)
 
 router = APIRouter(
     prefix="/api/v1/analytics",
@@ -135,4 +144,288 @@ def export_room_utilization(
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"'
         },
+    )
+
+# =========================================================
+# OPERATIONAL REPORTS
+# =========================================================
+
+def generate_operational_report(
+    db: Session,
+    report_type: str,
+    start_date: date,
+    end_date: date,
+):
+    if start_date > end_date:
+        raise HTTPException(
+            status_code=400,
+            detail="Start date cannot be after end date.",
+        )
+
+    start_datetime = datetime.combine(start_date, datetime.min.time())
+    end_datetime = datetime.combine(
+        end_date + timedelta(days=1),
+        datetime.min.time(),
+    )
+
+    report_config = {
+        "staff-requests": StaffRequest,
+        "complaints": MaintenanceComplaint,
+        "requisitions": ResourceRequisition,
+        "events": EventApproval,
+    }
+
+    model = report_config.get(report_type)
+
+    if model is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Invalid report type.",
+        )
+
+    records = (
+        db.query(model)
+        .filter(
+            model.created_at >= start_datetime,
+            model.created_at < end_datetime,
+        )
+        .order_by(model.created_at.desc())
+        .all()
+    )
+
+    user_ids = set()
+
+    for record in records:
+        user_ids.add(record.user_id)
+
+        if isinstance(record, MaintenanceComplaint):
+            if record.assigned_to:
+                user_ids.add(record.assigned_to)
+
+    users = {}
+
+    if user_ids:
+        user_records = db.query(User).filter(
+            User.user_id.in_(user_ids)
+        ).all()
+
+        users = {
+            user.user_id: user.full_name
+            for user in user_records
+        }
+
+    rows = []
+
+    for record in records:
+        requester = users.get(record.user_id, "Unknown")
+
+        if isinstance(record, StaffRequest):
+            row = {
+                "record_id": record.request_id,
+                "requester": requester,
+                "category": record.category,
+                "subject": record.subject,
+                "status": record.status,
+                "created_at": record.created_at,
+            }
+
+        elif isinstance(record, MaintenanceComplaint):
+            row = {
+                "record_id": record.complaint_id,
+                "requester": requester,
+                "category": record.category,
+                "subject": record.subject,
+                "location": record.location,
+                "assigned_staff": users.get(
+                    record.assigned_to, "Unassigned"
+                ),
+                "status": record.status,
+                "created_at": record.created_at,
+            }
+
+        elif isinstance(record, ResourceRequisition):
+            row = {
+                "record_id": record.requisition_id,
+                "requester": requester,
+                "category": record.category,
+                "item_name": record.item_name,
+                "quantity": record.quantity,
+                "estimated_cost": (
+                    float(record.estimated_cost)
+                    if record.estimated_cost is not None
+                    else None
+                ),
+                "status": record.status,
+                "created_at": record.created_at,
+            }
+
+        else:
+            row = {
+                "record_id": record.event_id,
+                "requester": requester,
+                "event_name": record.event_name,
+                "event_type": record.event_type,
+                "venue": record.venue,
+                "start_datetime": record.start_datetime,
+                "expected_attendees": record.expected_attendees,
+                "status": record.status,
+                "created_at": record.created_at,
+            }
+
+        rows.append(row)
+
+    status_summary = {}
+
+    for row in rows:
+        status = row["status"]
+        status_summary[status] = status_summary.get(status, 0) + 1
+
+    return {
+        "report_type": report_type,
+        "start_date": start_date,
+        "end_date": end_date,
+        "total_records": len(rows),
+        "status_summary": status_summary,
+        "records": rows,
+    }
+
+
+def export_operational_report(
+    db: Session,
+    report_type: str,
+    start_date: date,
+    end_date: date,
+):
+    report = generate_operational_report(
+        db, report_type, start_date, end_date
+    )
+
+    output = io.StringIO()
+
+    if report["records"]:
+        fieldnames = list(report["records"][0].keys())
+    else:
+        fieldnames = ["record_id", "status", "created_at"]
+
+    writer = csv.DictWriter(
+        output,
+        fieldnames=fieldnames,
+        extrasaction="ignore",
+    )
+
+    writer.writeheader()
+    writer.writerows(report["records"])
+
+    output.seek(0)
+
+    filename = (
+        f"{report_type}_{start_date}_{end_date}.csv"
+    )
+
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"'
+        },
+    )
+
+
+# JSON report endpoints
+
+@router.get("/staff-requests")
+def get_staff_request_report(
+    start_date: date,
+    end_date: date,
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    return generate_operational_report(
+        db, "staff-requests", start_date, end_date
+    )
+
+
+@router.get("/complaints")
+def get_complaint_report(
+    start_date: date,
+    end_date: date,
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    return generate_operational_report(
+        db, "complaints", start_date, end_date
+    )
+
+
+@router.get("/requisitions")
+def get_requisition_report(
+    start_date: date,
+    end_date: date,
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    return generate_operational_report(
+        db, "requisitions", start_date, end_date
+    )
+
+
+@router.get("/events")
+def get_event_report(
+    start_date: date,
+    end_date: date,
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    return generate_operational_report(
+        db, "events", start_date, end_date
+    )
+
+
+# CSV export endpoints
+
+@router.get("/staff-requests/export")
+def export_staff_request_report(
+    start_date: date,
+    end_date: date,
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    return export_operational_report(
+        db, "staff-requests", start_date, end_date
+    )
+
+
+@router.get("/complaints/export")
+def export_complaint_report(
+    start_date: date,
+    end_date: date,
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    return export_operational_report(
+        db, "complaints", start_date, end_date
+    )
+
+
+@router.get("/requisitions/export")
+def export_requisition_report(
+    start_date: date,
+    end_date: date,
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    return export_operational_report(
+        db, "requisitions", start_date, end_date
+    )
+
+
+@router.get("/events/export")
+def export_event_report(
+    start_date: date,
+    end_date: date,
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    return export_operational_report(
+        db, "events", start_date, end_date
     )
