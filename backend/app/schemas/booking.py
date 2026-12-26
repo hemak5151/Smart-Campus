@@ -51,3 +51,19 @@ class BookingResponse(BaseModel):
 
 class BookingStatusUpdate(BaseModel):
     status: str
+class BookingConflictResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    conflict_id: int
+    booking_id: int | None
+    conflicting_booking_id: int | None
+    resource_id: int | None
+    conflict_type: str
+    conflict_description: str | None
+    resolution_status: str
+    detected_at: datetime
+    resolved_at: datetime | None
+
+
+class BookingConflictResolutionUpdate(BaseModel):
+    resolution_status: str = Field(pattern="^(RESOLVED|IGNORED)$")

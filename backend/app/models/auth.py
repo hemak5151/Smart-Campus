@@ -302,6 +302,70 @@ class RoomBooking(Base):
 
     room = relationship("Room", back_populates="bookings")
     user = relationship("User")
+
+class BookingConflict(Base):
+    __tablename__ = "booking_conflicts"
+
+    conflict_id: Mapped[int] = mapped_column(
+        UnsignedBigInt,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    booking_id: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("room_bookings.booking_id"),
+        nullable=True,
+    )
+
+    conflicting_booking_id: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("room_bookings.booking_id"),
+        nullable=True,
+    )
+
+    resource_id: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        nullable=True,
+    )
+
+    conflict_type: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+    )
+
+    conflict_description: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    resolution_status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        server_default=text("'UNRESOLVED'"),
+    )
+
+    detected_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP,
+        nullable=False,
+        server_default=text("CURRENT_TIMESTAMP"),
+    )
+
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        nullable=True,
+    )
+
+    booking = relationship(
+        "RoomBooking",
+        foreign_keys=[booking_id],
+    )
+
+    conflicting_booking = relationship(
+        "RoomBooking",
+        foreign_keys=[conflicting_booking_id],
+    )
+
 class StaffRequest(Base):
     __tablename__ = "staff_requests"
 

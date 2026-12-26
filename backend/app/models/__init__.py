@@ -17,6 +17,7 @@ from app.models.auth import (
     ApprovalStep,
     ApprovalInstance,
     ApprovalAction,
+    BookingConflict,
 )
 
 __all__ = [
@@ -38,4 +39,5 @@ __all__ = [
     "ApprovalStep",
     "ApprovalInstance",
     "ApprovalAction",
+    "BookingConflict,"
 ]

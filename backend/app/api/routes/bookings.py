@@ -1,21 +1,27 @@
+
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from app.models import Building, Room, RoomBooking, User
+
+from app.models import Building, Room, RoomBooking, BookingConflict, User
 from app.api.permissions import require_permission
 from app.db.database import get_db
-from app.models import Room, RoomBooking, User
+
 from app.schemas.booking import (
     RoomCreate,
     RoomResponse,
     BookingCreate,
     BookingResponse,
     BookingStatusUpdate,
+    BookingConflictResponse,
+    BookingConflictResolutionUpdate,
 )
+
 from app.services.notifications import create_notification
+
 
 router = APIRouter(prefix="/api/v1", tags=["Room Booking"])
 
@@ -83,6 +89,7 @@ def create_room(
 
     return room
 
+
 @router.get("/rooms/", response_model=list[RoomResponse])
 def get_rooms(
     current_user: User = Depends(require_permission("USER_VIEW")),
@@ -92,6 +99,7 @@ def get_rooms(
 
 
 # -------------------- BOOKING APIs --------------------
+
 
 @router.post(
     "/bookings/",
@@ -121,6 +129,7 @@ def create_booking(
     room = db.query(Room).filter(
         Room.room_id == data.room_id
     ).first()
+
     if not room:
         raise HTTPException(
             status_code=404,
@@ -142,7 +151,10 @@ def create_booking(
     ).first()
 
     if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="User not found.",
+        )
 
     # Check for overlapping pending or approved bookings.
     conflict = db.query(RoomBooking).filter(
@@ -154,9 +166,27 @@ def create_booking(
     ).first()
 
     if conflict:
+        db.add(
+            BookingConflict(
+                booking_id=None,
+                conflicting_booking_id=conflict.booking_id,
+                resource_id=None,
+                conflict_type="ROOM",
+                conflict_description=(
+                    f"Booking attempt by user {data.user_id} for room "
+                    f"{data.room_id} on {data.booking_date.date()} "
+                    f"from {data.start_time.time()} to {data.end_time.time()} "
+                    f"conflicts with booking {conflict.booking_id}."
+                ),
+                resolution_status="UNRESOLVED",
+            )
+        )
+
+        db.commit()
+
         raise HTTPException(
             status_code=409,
-            detail="This room is already booked during the requested time.",
+            detail="This room is already booked during the requested time. Conflict recorded.",
         )
 
     booking = RoomBooking(
@@ -231,21 +261,90 @@ def update_booking_status(
         ).first()
 
         if conflict:
+            db.add(
+                BookingConflict(
+                    booking_id=booking.booking_id,
+                    conflicting_booking_id=conflict.booking_id,
+                    resource_id=None,
+                    conflict_type="ROOM",
+                    conflict_description=(
+                        f"Booking {booking.booking_id} overlaps with booking "
+                        f"{conflict.booking_id} for room {booking.room_id}."
+                    ),
+                    resolution_status="UNRESOLVED",
+                )
+            )
+
+            db.commit()
+
             raise HTTPException(
                 status_code=409,
-                detail="Cannot approve: another booking conflicts with this time slot.",
+                detail="Cannot approve: another booking conflicts with this time slot. Conflict recorded.",
             )
 
     booking.status = new_status
+
     create_notification(
-    	db=db,
-    	recipient_id=booking.user_id,
-    	title="Room Booking Update",
-    	message=f"Your room booking status is now {booking.status.lower()}.",
-    	related_module="BOOKING",
-    	related_record_id=booking.booking_id,
+        db=db,
+        recipient_id=booking.user_id,
+        title="Room Booking Update",
+        message=f"Your room booking status is now {booking.status.lower()}.",
+        related_module="BOOKING",
+        related_record_id=booking.booking_id,
     )
+
     db.commit()
     db.refresh(booking)
 
     return booking
+
+
+# -------------------- BOOKING CONFLICT APIs --------------------
+
+
+@router.get(
+    "/booking-conflicts/",
+    response_model=list[BookingConflictResponse],
+)
+def get_booking_conflicts(
+    current_user: User = Depends(require_permission("USER_VIEW")),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(BookingConflict)
+        .order_by(BookingConflict.detected_at.desc())
+        .all()
+    )
+
+
+@router.patch(
+    "/booking-conflicts/{conflict_id}/resolution",
+    response_model=BookingConflictResponse,
+)
+def update_booking_conflict_resolution(
+    conflict_id: int,
+    data: BookingConflictResolutionUpdate,
+    current_user: User = Depends(require_permission("USER_UPDATE")),
+    db: Session = Depends(get_db),
+):
+    conflict = db.query(BookingConflict).filter(
+        BookingConflict.conflict_id == conflict_id
+    ).first()
+
+    if not conflict:
+        raise HTTPException(
+            status_code=404,
+            detail="Booking conflict not found.",
+        )
+
+    conflict.resolution_status = data.resolution_status
+    conflict.resolved_at = (
+        datetime.now()
+        if data.resolution_status == "RESOLVED"
+        else None
+    )
+
+    db.commit()
+    db.refresh(conflict)
+
+    return conflict

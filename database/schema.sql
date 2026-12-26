@@ -208,9 +208,11 @@ CREATE TABLE `booking_conflicts` (
   KEY `idx_conflict_status` (`resolution_status`),
   KEY `fk_conflicting_booking` (`conflicting_booking_id`),
   KEY `fk_conflict_resource` (`resource_id`),
-  CONSTRAINT `fk_conflict_booking` FOREIGN KEY (`booking_id`) REFERENCES `bookings` (`booking_id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_conflict_booking`
+  FOREIGN KEY (`booking_id`) REFERENCES `room_bookings` (`booking_id`) ON DELETE RESTRICT,
   CONSTRAINT `fk_conflict_resource` FOREIGN KEY (`resource_id`) REFERENCES `resources` (`resource_id`) ON DELETE RESTRICT,
-  CONSTRAINT `fk_conflicting_booking` FOREIGN KEY (`conflicting_booking_id`) REFERENCES `bookings` (`booking_id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_conflicting_booking`
+  FOREIGN KEY (`conflicting_booking_id`) REFERENCES `room_bookings` (`booking_id`) ON DELETE RESTRICT,
   CONSTRAINT `chk_conflict_resolution` CHECK ((`resolution_status` in (_cp850'UNRESOLVED',_cp850'RESOLVED',_cp850'IGNORED'))),
   CONSTRAINT `chk_conflict_type` CHECK ((`conflict_type` in (_cp850'ROOM',_cp850'RESOURCE')))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
