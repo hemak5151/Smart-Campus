@@ -11,6 +11,7 @@ from sqlalchemy import (
     Text,
     TIMESTAMP,
     text,
+    JSON,
 )
 from sqlalchemy.dialects.mysql import BIGINT
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -671,3 +672,150 @@ class ApprovalAction(Base):
         TIMESTAMP, nullable=True, server_default=text("CURRENT_TIMESTAMP")
     )
 
+class RequestCategory(Base):
+    __tablename__ = "request_categories"
+
+    category_id: Mapped[int] = mapped_column(
+        UnsignedBigInt, primary_key=True, autoincrement=True
+    )
+    category_name: Mapped[str] = mapped_column(
+        String(120), unique=True, nullable=False
+    )
+    description: Mapped[str | None] = mapped_column(
+        String(255), nullable=True
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("1")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP, nullable=False, server_default=text("CURRENT_TIMESTAMP")
+    )
+
+
+class AssignmentRule(Base):
+    __tablename__ = "assignment_rules"
+
+    rule_id: Mapped[int] = mapped_column(
+        UnsignedBigInt, primary_key=True, autoincrement=True
+    )
+    rule_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    module_code: Mapped[str] = mapped_column(String(80), nullable=False)
+
+    request_category_id: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("request_categories.category_id"),
+        nullable=True,
+    )
+    department_id: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("departments.department_id"),
+        nullable=True,
+    )
+    assign_to_role_id: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("roles.role_id"),
+        nullable=True,
+    )
+    assign_to_user_id: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("users.user_id"),
+        nullable=True,
+    )
+
+    priority: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
+    conditions: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("1")
+    )
+    created_by: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("users.user_id"),
+        nullable=True,
+    )
+    created_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP, nullable=True, server_default=text("CURRENT_TIMESTAMP")
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP,
+        nullable=True,
+        server_default=text("CURRENT_TIMESTAMP"),
+        server_onupdate=text("CURRENT_TIMESTAMP"),
+    )
+
+
+class EscalationRule(Base):
+    __tablename__ = "escalation_rules"
+
+    escalation_rule_id: Mapped[int] = mapped_column(
+        UnsignedBigInt, primary_key=True, autoincrement=True
+    )
+    rule_name: Mapped[str] = mapped_column(String(150), nullable=False)
+    module_code: Mapped[str] = mapped_column(String(80), nullable=False)
+    threshold_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    escalation_level: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
+    notify_role_id: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("roles.role_id"),
+        nullable=True,
+    )
+    notify_user_id: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("users.user_id"),
+        nullable=True,
+    )
+    escalation_action: Mapped[str] = mapped_column(
+        String(30), nullable=False, server_default=text("'NOTIFY'")
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("1")
+    )
+    created_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP, nullable=True, server_default=text("CURRENT_TIMESTAMP")
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP,
+        nullable=True,
+        server_default=text("CURRENT_TIMESTAMP"),
+        server_onupdate=text("CURRENT_TIMESTAMP"),
+    )
+
+
+class EscalationHistory(Base):
+    __tablename__ = "escalation_history"
+
+    escalation_id: Mapped[int] = mapped_column(
+        UnsignedBigInt, primary_key=True, autoincrement=True
+    )
+    escalation_rule_id: Mapped[int] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("escalation_rules.escalation_rule_id"),
+        nullable=False,
+    )
+    module_code: Mapped[str] = mapped_column(String(80), nullable=False)
+    record_id: Mapped[int] = mapped_column(UnsignedBigInt, nullable=False)
+
+    previous_assignee_id: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("users.user_id"),
+        nullable=True,
+    )
+    new_assignee_id: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("users.user_id"),
+        nullable=True,
+    )
+    escalation_level: Mapped[int] = mapped_column(
+        Integer, nullable=False
+    )
+    escalation_reason: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    escalated_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP, nullable=True, server_default=text("CURRENT_TIMESTAMP")
+    )

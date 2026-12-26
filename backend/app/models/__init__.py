@@ -18,6 +18,10 @@ from app.models.auth import (
     ApprovalInstance,
     ApprovalAction,
     BookingConflict,
+    RequestCategory,
+    AssignmentRule,
+    EscalationRule,
+    EscalationHistory,
 )
 
 __all__ = [
@@ -40,4 +44,8 @@ __all__ = [
     "ApprovalInstance",
     "ApprovalAction",
     "BookingConflict,"
+    "RequestCategory",
+    "AssignmentRule",
+    "EscalationRule",
+    "EscalationHistory",
 ]
