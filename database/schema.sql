@@ -1515,3 +1515,186 @@ SET character_set_client = @saved_cs_client;
 
 -- Dump completed on 2026-12-26 15:17:55
 
+
+-- =========================================================
+-- DEFAULT SEED DATA: PENDING AUTOMATION
+-- =========================================================
+
+-- 1. Request categories
+INSERT IGNORE INTO request_categories (category_name, description)
+VALUES
+('Academic Support', 'Requests related to academic activities'),
+('Infrastructure', 'Requests related to campus infrastructure'),
+('IT Support', 'Computer, network and software support requests'),
+('Administrative', 'Administrative and office-related requests'),
+('Maintenance', 'Maintenance and repair requests');
+
+
+-- 2. Rule-based assignment rules
+INSERT INTO assignment_rules (
+    rule_name,
+    module_code,
+    request_category_id,
+    department_id,
+    assign_to_role_id,
+    assign_to_user_id,
+    priority,
+    is_active
+)
+SELECT
+    seed.rule_name,
+    seed.module_code,
+    rc.category_id,
+    NULL,
+    r.role_id,
+    NULL,
+    seed.priority,
+    1
+FROM (
+    SELECT
+        'Seed: Academic Support Assignment' AS rule_name,
+        'STAFF_REQUEST' AS module_code,
+        'Academic Support' AS category_name,
+        'HOD' AS role_code,
+        1 AS priority
+
+    UNION ALL
+
+    SELECT
+        'Seed: Infrastructure Assignment',
+        'MAINTENANCE_COMPLAINT',
+        'Infrastructure',
+        'STAFF',
+        2
+
+    UNION ALL
+
+    SELECT
+        'Seed: IT Support Assignment',
+        'STAFF_REQUEST',
+        'IT Support',
+        'HOD',
+        3
+
+    UNION ALL
+
+    SELECT
+        'Seed: Administrative Assignment',
+        'STAFF_REQUEST',
+        'Administrative',
+        'HOD',
+        4
+
+    UNION ALL
+
+    SELECT
+        'Seed: Maintenance Assignment',
+        'MAINTENANCE_COMPLAINT',
+        'Maintenance',
+        'STAFF',
+        5
+) AS seed
+
+JOIN request_categories rc
+    ON rc.category_name = seed.category_name
+
+JOIN roles r
+    ON r.role_code = seed.role_code
+
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM assignment_rules existing
+    WHERE existing.rule_name = seed.rule_name
+      AND existing.module_code = seed.module_code
+);
+
+
+-- 3. Escalation rules
+INSERT INTO escalation_rules (
+    rule_name,
+    module_code,
+    threshold_minutes,
+    escalation_level,
+    notify_role_id,
+    notify_user_id,
+    escalation_action,
+    is_active
+)
+SELECT
+    seed.rule_name,
+    seed.module_code,
+    seed.threshold_minutes,
+    seed.escalation_level,
+    r.role_id,
+    NULL,
+    seed.escalation_action,
+    1
+FROM (
+    SELECT
+        'Seed: Staff Request Reminder' AS rule_name,
+        'STAFF_REQUEST' AS module_code,
+        1440 AS threshold_minutes,
+        1 AS escalation_level,
+        'HOD' AS role_code,
+        'NOTIFY' AS escalation_action
+
+    UNION ALL
+
+    SELECT
+        'Seed: Staff Request Admin Escalation',
+        'STAFF_REQUEST',
+        2880,
+        2,
+        'ADMIN',
+        'NOTIFY_AND_REASSIGN'
+
+    UNION ALL
+
+    SELECT
+        'Seed: Complaint Escalation',
+        'MAINTENANCE_COMPLAINT',
+        1440,
+        1,
+        'HOD',
+        'NOTIFY'
+
+    UNION ALL
+
+    SELECT
+        'Seed: Complaint Admin Escalation',
+        'MAINTENANCE_COMPLAINT',
+        2880,
+        2,
+        'ADMIN',
+        'NOTIFY_AND_REASSIGN'
+
+    UNION ALL
+
+    SELECT
+        'Seed: Requisition Escalation',
+        'RESOURCE_REQUISITION',
+        2880,
+        1,
+        'ADMIN',
+        'NOTIFY'
+
+    UNION ALL
+
+    SELECT
+        'Seed: Event Approval Escalation',
+        'EVENT_APPROVAL',
+        1440,
+        1,
+        'HOD',
+        'NOTIFY'
+) AS seed
+
+JOIN roles r
+    ON r.role_code = seed.role_code
+
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM escalation_rules existing
+    WHERE existing.module_code = seed.module_code
+      AND existing.escalation_level = seed.escalation_level
+);
