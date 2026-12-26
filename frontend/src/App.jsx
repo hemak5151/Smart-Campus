@@ -10,6 +10,7 @@ import NotificationsPage from "./NotificationsPage";
 import ApprovalWorkflowsPage from "./ApprovalWorkflowsPage";
 import ComplaintsPage from "./ComplaintsPage";
 import AnalyticsPage from "./AnalyticsPage";
+import MyTasksPage from "./MyTasksPage";
 
 const API_BASE = "http://127.0.0.1:8000/api/v1";
 const TOKEN_KEY = "smart_campus_token";
@@ -473,6 +474,8 @@ function App() {
             <NotificationsPage token={localStorage.getItem(TOKEN_KEY)} />
           ) : activePage === "Analytics & Reports" ? (
             <AnalyticsPage token={localStorage.getItem(TOKEN_KEY)} />
+          ) : activePage === "My Tasks" ? (
+            <MyTasksPage token={localStorage.getItem(TOKEN_KEY)} />
           ) : isOverview ? (
             <>
               <div className="page-heading">
