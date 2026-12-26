@@ -6,6 +6,8 @@ import BookingsPage from "./BookingsPage";
 import StaffRequestsPage from "./StaffRequestsPage";
 import RequisitionsPage from "./RequisitionsPage";
 import EventsPage from "./EventsPage";
+import NotificationsPage from "./NotificationsPage";
+import ApprovalWorkflowsPage from "./ApprovalWorkflowsPage";
 
 const API_BASE = "http://127.0.0.1:8000/api/v1";
 const TOKEN_KEY = "smart_campus_token";
@@ -453,6 +455,13 @@ function App() {
                   ),
               )}
             />
+          ) : activePage === "Approval Workflows" ? (
+            <ApprovalWorkflowsPage
+              token={localStorage.getItem(TOKEN_KEY)}
+              currentUser={user}
+            />
+          ) : activePage === "Notifications" ? (
+            <NotificationsPage token={localStorage.getItem(TOKEN_KEY)} />
           ) : isOverview ? (
             <>
               <div className="page-heading">
