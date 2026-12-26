@@ -8,6 +8,7 @@ import RequisitionsPage from "./RequisitionsPage";
 import EventsPage from "./EventsPage";
 import NotificationsPage from "./NotificationsPage";
 import ApprovalWorkflowsPage from "./ApprovalWorkflowsPage";
+import ComplaintsPage from "./ComplaintsPage";
 
 const API_BASE = "http://127.0.0.1:8000/api/v1";
 const TOKEN_KEY = "smart_campus_token";
@@ -432,6 +433,13 @@ function App() {
             <UsersPage
               token={localStorage.getItem(TOKEN_KEY)}
               currentUserId={user.user_id}
+            />
+          ) : activePage === "Complaints" ? (
+            <ComplaintsPage
+              token={localStorage.getItem(TOKEN_KEY)}
+              canReview={user.roles?.some((role) =>
+                ["ADMIN", "HOD"].includes(role.role_code),
+              )}
             />
           ) : activePage === "Requisitions" ? (
             <RequisitionsPage
