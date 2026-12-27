@@ -116,6 +116,7 @@ def assign_complaint(
 def update_complaint_status(
     complaint_id: int,
     data: ComplaintStatusUpdate,
+    db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("USER_UPDATE")),
 ):
     complaint = db.query(MaintenanceComplaint).filter(
