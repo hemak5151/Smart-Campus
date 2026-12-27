@@ -51,6 +51,7 @@ const navigation = {
   ],
   STAFF: [
     ["Overview", "LayoutDashboard"],
+    ["Room & Lab Booking", "CalendarDays"],
     ["My Requests", "FileText"],
     ["Complaints", "AlertCircle"],
     ["Requisitions", "ShoppingCart"],
@@ -427,7 +428,13 @@ function App() {
             <BookingsPage
               token={localStorage.getItem(TOKEN_KEY)}
               currentUserId={user.user_id}
-              canReview={true}
+              canReview={user.roles?.some(
+                (role) =>
+                  ["ADMIN", "HOD"].includes(role.role_code) ||
+                  ["Administrator", "Head of Department"].includes(
+                    role.role_name,
+                  ),
+              )}
             />
           ) : activePage === "Departments" ? (
             <DepartmentsPage token={localStorage.getItem(TOKEN_KEY)} />
@@ -439,8 +446,12 @@ function App() {
           ) : activePage === "Complaints" ? (
             <ComplaintsPage
               token={localStorage.getItem(TOKEN_KEY)}
-              canReview={user.roles?.some((role) =>
-                ["ADMIN", "HOD"].includes(role.role_code),
+              canReview={user.roles?.some(
+                (role) =>
+                  ["ADMIN", "HOD"].includes(role.role_code) ||
+                  ["Administrator", "Head of Department"].includes(
+                    role.role_name,
+                  ),
               )}
             />
           ) : activePage === "Requisitions" ? (
@@ -500,16 +511,20 @@ function App() {
 
               {summary && (
                 <section className="stats-grid">
-                  {dashboardCards.map((card) => (
-                    <article className="stat-card" key={card.key}>
-                      <div className={`stat-icon ${card.color}`}>
-                        {iconSymbol(card.icon)}
-                      </div>
+                  {dashboardCards
+                    .filter((card) => summary[card.key] !== undefined)
+                    .map((card) => (
+                      <article className="stat-card" key={card.key}>
+                        <div className={`stat-icon ${card.color}`}>
+                          {iconSymbol(card.icon)}
+                        </div>
 
-                      <div className="stat-label">{card.label}</div>
-                      <div className="stat-value">{summary[card.key] ?? 0}</div>
-                    </article>
-                  ))}
+                        <div className="stat-label">{card.label}</div>
+                        <div className="stat-value">
+                          {summary[card.key] ?? 0}
+                        </div>
+                      </article>
+                    ))}
                 </section>
               )}
 

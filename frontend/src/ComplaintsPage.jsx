@@ -10,16 +10,23 @@ function getList(data) {
 
 function ComplaintsPage({ token, canReview = false }) {
   const [complaints, setComplaints] = useState([]);
+  const [staffUsers, setStaffUsers] = useState([]);
+  const [assignments, setAssignments] = useState({});
+  const [remarks, setRemarks] = useState({});
+
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [assigning, setAssigning] = useState(null);
+
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+
   const [form, setForm] = useState({
     category: "ELECTRICAL",
     subject: "",
     description: "",
     location: "",
   });
-  const [remarks, setRemarks] = useState({});
-  const [saving, setSaving] = useState(false);
 
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -50,9 +57,36 @@ function ComplaintsPage({ token, canReview = false }) {
     }
   }, [token, canReview]);
 
+  async function loadStaffUsers() {
+    try {
+      const response = await fetch(`${API_BASE}/users/?page=1&page_size=100`, {
+        headers,
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Unable to load staff users.");
+      }
+
+      setStaffUsers(
+        (data.users || []).filter(
+          (user) =>
+            user.account_status === "ACTIVE" && user.roles?.includes("Staff"),
+        ),
+      );
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
   useEffect(() => {
     loadComplaints();
-  }, [loadComplaints]);
+
+    if (canReview) {
+      loadStaffUsers();
+    }
+  }, [loadComplaints, canReview]);
 
   function updateForm(event) {
     const { name, value } = event.target;
@@ -63,6 +97,7 @@ function ComplaintsPage({ token, canReview = false }) {
     event.preventDefault();
     setSaving(true);
     setError("");
+    setSuccess("");
 
     try {
       const response = await fetch(`${API_BASE}/complaints/`, {
@@ -84,6 +119,7 @@ function ComplaintsPage({ token, canReview = false }) {
         location: "",
       });
 
+      setSuccess("Complaint submitted successfully.");
       await loadComplaints();
     } catch (err) {
       setError(err.message);
@@ -92,8 +128,52 @@ function ComplaintsPage({ token, canReview = false }) {
     }
   }
 
+  async function assignComplaint(complaintId) {
+    const assignedTo = Number(assignments[complaintId]);
+
+    if (!assignedTo) {
+      setError("Please select a staff member.");
+      return;
+    }
+
+    setAssigning(complaintId);
+    setError("");
+    setSuccess("");
+
+    try {
+      const response = await fetch(
+        `${API_BASE}/complaints/${complaintId}/assign`,
+        {
+          method: "PATCH",
+          headers,
+          body: JSON.stringify({ assigned_to: assignedTo }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Unable to assign complaint.");
+      }
+
+      setSuccess("Complaint assigned successfully.");
+
+      setAssignments((previous) => ({
+        ...previous,
+        [complaintId]: "",
+      }));
+
+      await loadComplaints();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setAssigning(null);
+    }
+  }
+
   async function updateStatus(complaint, status) {
     setError("");
+    setSuccess("");
 
     try {
       const response = await fetch(
@@ -114,6 +194,7 @@ function ComplaintsPage({ token, canReview = false }) {
         throw new Error(data.detail || "Unable to update complaint status.");
       }
 
+      setSuccess(`Complaint status updated to ${status}.`);
       await loadComplaints();
     } catch (err) {
       setError(err.message);
@@ -129,7 +210,9 @@ function ComplaintsPage({ token, canReview = false }) {
 
   function formatDate(value) {
     if (!value) return "—";
+
     const date = new Date(value);
+
     return Number.isNaN(date.getTime()) ? value : date.toLocaleString("en-IN");
   }
 
@@ -148,8 +231,9 @@ function ComplaintsPage({ token, canReview = false }) {
       </div>
 
       {error && <div className="complaints-error">{error}</div>}
+      {success && <div className="complaints-success">{success}</div>}
 
-      {!canReview && (
+      {
         <section className="complaint-form-section">
           <h2>Submit a Complaint</h2>
 
@@ -165,7 +249,6 @@ function ComplaintsPage({ token, canReview = false }) {
                   <option value="ELECTRICAL">Electrical</option>
                   <option value="PLUMBING">Plumbing</option>
                   <option value="FURNITURE">Furniture</option>
-                  <option value="CLEANING">Cleaning</option>
                   <option value="IT">IT / Network</option>
                   <option value="OTHER">Other</option>
                 </select>
@@ -211,7 +294,7 @@ function ComplaintsPage({ token, canReview = false }) {
             </button>
           </form>
         </section>
-      )}
+      }
 
       <section className="complaints-list-section">
         <div className="complaints-list-heading">
@@ -249,19 +332,26 @@ function ComplaintsPage({ token, canReview = false }) {
                   return (
                     <tr key={complaint.complaint_id}>
                       <td>#{complaint.complaint_id}</td>
+
                       <td>#{complaint.user_id}</td>
+
                       <td>{complaint.category}</td>
+
                       <td>
                         <strong>{complaint.subject}</strong>
                         <small>{complaint.description}</small>
                       </td>
+
                       <td>{complaint.location}</td>
+
                       <td>
                         {complaint.assigned_to
                           ? `User #${complaint.assigned_to}`
                           : "Unassigned"}
                       </td>
+
                       <td>{formatDate(complaint.created_at)}</td>
+
                       <td>
                         <span
                           className={`complaint-status ${complaint.status?.toLowerCase()}`}
@@ -272,34 +362,78 @@ function ComplaintsPage({ token, canReview = false }) {
 
                       {canReview && (
                         <td>
-                          {statuses.length > 0 ? (
-                            <div className="complaint-review-actions">
-                              <input
-                                placeholder="Remarks (optional)"
-                                value={remarks[complaint.complaint_id] || ""}
-                                onChange={(event) =>
-                                  setRemarks((previous) => ({
-                                    ...previous,
-                                    [complaint.complaint_id]:
-                                      event.target.value,
-                                  }))
-                                }
-                              />
-
-                              {statuses.map((status) => (
-                                <button
-                                  key={status}
-                                  onClick={() =>
-                                    updateStatus(complaint, status)
+                          <div className="complaint-review-actions">
+                            {!complaint.assigned_to && (
+                              <div className="complaint-assignment">
+                                <select
+                                  value={
+                                    assignments[complaint.complaint_id] || ""
+                                  }
+                                  onChange={(event) =>
+                                    setAssignments((previous) => ({
+                                      ...previous,
+                                      [complaint.complaint_id]:
+                                        event.target.value,
+                                    }))
                                   }
                                 >
-                                  {status.replaceAll("_", " ")}
+                                  <option value="">Select staff...</option>
+
+                                  {staffUsers.map((staff) => (
+                                    <option
+                                      key={staff.user_id}
+                                      value={staff.user_id}
+                                    >
+                                      {staff.full_name}
+                                    </option>
+                                  ))}
+                                </select>
+
+                                <button
+                                  disabled={
+                                    !assignments[complaint.complaint_id] ||
+                                    assigning === complaint.complaint_id
+                                  }
+                                  onClick={() =>
+                                    assignComplaint(complaint.complaint_id)
+                                  }
+                                >
+                                  {assigning === complaint.complaint_id
+                                    ? "Assigning..."
+                                    : "Assign"}
                                 </button>
-                              ))}
-                            </div>
-                          ) : (
-                            "Action completed"
-                          )}
+                              </div>
+                            )}
+
+                            {statuses.length > 0 ? (
+                              <>
+                                <input
+                                  placeholder="Remarks (optional)"
+                                  value={remarks[complaint.complaint_id] || ""}
+                                  onChange={(event) =>
+                                    setRemarks((previous) => ({
+                                      ...previous,
+                                      [complaint.complaint_id]:
+                                        event.target.value,
+                                    }))
+                                  }
+                                />
+
+                                {statuses.map((status) => (
+                                  <button
+                                    key={status}
+                                    onClick={() =>
+                                      updateStatus(complaint, status)
+                                    }
+                                  >
+                                    {status.replaceAll("_", " ")}
+                                  </button>
+                                ))}
+                              </>
+                            ) : (
+                              "Action completed"
+                            )}
+                          </div>
                         </td>
                       )}
                     </tr>

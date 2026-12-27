@@ -6,7 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Building, Room, RoomBooking, BookingConflict, User
+from app.models import Building, Room, RoomBooking, BookingConflict, User, Role, UserRole
 from app.api.permissions import require_permission
 from app.db.database import get_db
 
@@ -91,11 +91,10 @@ def create_room(
 
 @router.get("/rooms/", response_model=list[RoomResponse])
 def get_rooms(
-    current_user: User = Depends(require_permission("USER_VIEW")),
     db: Session = Depends(get_db),
+    current_user=Depends(require_permission("BOOKING_VIEW"))
 ):
     return db.query(Room).order_by(Room.room_id).all()
-
 
 # -------------------- BOOKING APIs --------------------
 
@@ -194,19 +193,59 @@ def create_booking(
     db.commit()
     db.refresh(booking)
 
+    admin_users = (
+        db.query(User)
+        .join(UserRole, User.user_id == UserRole.user_id)
+        .join(Role, UserRole.role_id == Role.role_id)
+        .filter(
+            Role.role_code == "ADMIN",
+            Role.is_active == True,
+            User.account_status == "ACTIVE",
+        )
+        .all()
+    )
+
+    for admin in admin_users:
+        create_notification(
+            db=db,
+            recipient_id=admin.user_id,
+            title="New Room Booking Request",
+            message=(
+                f"{current_user.full_name} submitted a booking request "
+                f"for {room.room_name} on {data.booking_date.date()}."
+            ),
+            related_module="BOOKING",
+            related_record_id=booking.booking_id,
+        )
+
+    db.commit()
+
     return booking
 
 
 @router.get("/bookings/", response_model=list[BookingResponse])
 def get_bookings(
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(
+        require_permission("BOOKING_VIEW")
+    ),
     db: Session = Depends(get_db),
 ):
-    return db.query(RoomBooking).order_by(
+    query = db.query(RoomBooking)
+
+    role_codes = {
+        user_role.role.role_code
+        for user_role in current_user.user_roles
+        if user_role.role and user_role.role.is_active
+    }
+
+    if not role_codes.intersection({"ADMIN", "HOD"}):
+        query = query.filter(
+            RoomBooking.user_id == current_user.user_id
+        )
+
+    return query.order_by(
         RoomBooking.booking_id.desc()
     ).all()
-
-
 @router.patch(
     "/bookings/{booking_id}/status",
     response_model=BookingResponse,
@@ -214,9 +253,20 @@ def get_bookings(
 def update_booking_status(
     booking_id: int,
     data: BookingStatusUpdate,
-    current_user: User = Depends(require_permission("USER_UPDATE")),
+    current_user: User = Depends(require_permission("BOOKING_VIEW")),
     db: Session = Depends(get_db),
 ):
+    role_codes = {
+        user_role.role.role_code
+        for user_role in current_user.user_roles
+        if user_role.role and user_role.role.is_active
+    }
+
+    if not role_codes.intersection({"ADMIN", "HOD"}):
+        raise HTTPException(
+            status_code=403,
+            detail="Only Admin and HOD can approve or reject bookings.",
+        )
     new_status = data.status.upper()
 
     if new_status not in ["APPROVED", "REJECTED"]:

@@ -1,11 +1,11 @@
-from app.api.permissions import require_permission
+
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.models import User, UserRole
+from app.models import User
 from app.schemas.auth import (
     LoginRequest,
     TokenResponse,
@@ -17,7 +17,6 @@ from app.services.security import (
     verify_password,
     create_access_token,
 )
-from app.services.notifications import create_notification
 
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
@@ -97,7 +96,6 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
 def get_me(
     current_user: User = Depends(get_current_user),
 ):
-
     roles = [
         RoleResponse(
             role_name=user_role.role.role_name,
@@ -115,13 +113,3 @@ def get_me(
         department_id=current_user.department_id,
         roles=roles,
     )
-@router.get("/users-access-test")
-def test_user_permission(
-    current_user: User = Depends(require_permission("USER_VIEW"))
-):
-    return {
-        "message": "Permission granted",
-        "user": current_user.full_name,
-        "role": "ADMIN",
-        "permission": "USER_VIEW"
-    }
