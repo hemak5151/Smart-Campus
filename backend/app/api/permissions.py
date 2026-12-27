@@ -89,3 +89,36 @@ def require_complaint_assignment_access():
         return current_user
 
     return permission_checker
+def require_staff_access():
+    """
+    Allows only users with an active STAFF role
+    to access maintenance tasks.
+    """
+
+    def permission_checker(
+        current_user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ):
+        staff_role_exists = (
+            db.query(Role.role_id)
+            .join(
+                UserRole,
+                UserRole.role_id == Role.role_id,
+            )
+            .filter(
+                UserRole.user_id == current_user.user_id,
+                Role.is_active.is_(True),
+                Role.role_code == "STAFF",
+            )
+            .first()
+        )
+
+        if staff_role_exists is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only active Staff users can access maintenance tasks.",
+            )
+
+        return current_user
+
+    return permission_checker

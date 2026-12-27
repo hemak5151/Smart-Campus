@@ -6,9 +6,10 @@ from app.api.dependencies import get_current_user
 from app.api.permissions import (
     require_permission,
     require_complaint_assignment_access,
+    require_staff_access,
 )
 from app.db.database import get_db
-from app.models import MaintenanceComplaint, User
+from app.models import MaintenanceComplaint, User, UserRole, Role
 from app.schemas.complaint import (
     ComplaintCreate,
     ComplaintResponse,
@@ -95,13 +96,24 @@ def assign_complaint(
     if complaint is None:
         raise HTTPException(status_code=404, detail="Complaint not found.")
 
-    staff = db.query(User).filter(
-        User.user_id == data.assigned_to
-    ).first()
+    staff = (
+        db.query(User)
+        .join(UserRole, UserRole.user_id == User.user_id)
+        .join(Role, Role.role_id == UserRole.role_id)
+        .filter(
+            User.user_id == data.assigned_to,
+            User.account_status == "ACTIVE",
+            Role.role_code == "STAFF",
+            Role.is_active.is_(True),
+        )
+        .first()
+    )
 
     if staff is None:
-        raise HTTPException(status_code=404, detail="Assigned user not found.")
-
+        raise HTTPException(
+            status_code=400,
+            detail="Assigned user must have an active Staff account.",
+        )
     complaint.assigned_to = staff.user_id
 
     if complaint.status == "OPEN":
@@ -159,7 +171,7 @@ def update_complaint_status(
 
 @router.get("/my-tasks", response_model=list[ComplaintResponse])
 def get_my_tasks(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_staff_access()),
     db: Session = Depends(get_db),
 ):
     return (
@@ -179,7 +191,7 @@ def get_my_tasks(
 def update_my_task_status(
     complaint_id: int,
     data: ComplaintStatusUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_staff_access()),
     db: Session = Depends(get_db),
 ):
     complaint = db.query(MaintenanceComplaint).filter(
