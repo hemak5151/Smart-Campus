@@ -378,6 +378,11 @@ class StaffRequest(Base):
         ForeignKey("users.user_id"),
         nullable=False,
     )
+    assigned_to: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("users.user_id"),
+        nullable=True,
+    )
     category: Mapped[str] = mapped_column(
         String(30), nullable=False
     )
@@ -410,6 +415,9 @@ class StaffRequest(Base):
 
     user = relationship("User", foreign_keys=[user_id])
     reviewer = relationship("User", foreign_keys=[reviewed_by])
+    assigned_user = relationship("User", foreign_keys=[assigned_to])
+
+
 class MaintenanceComplaint(Base):
     __tablename__ = "maintenance_complaints"
 
@@ -455,6 +463,11 @@ class ResourceRequisition(Base):
     user_id: Mapped[int] = mapped_column(
         UnsignedBigInt, ForeignKey("users.user_id"), nullable=False
     )
+    assigned_to: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("users.user_id"),
+        nullable=True,
+    )
     category: Mapped[str] = mapped_column(String(40), nullable=False)
     item_name: Mapped[str] = mapped_column(String(150), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -481,6 +494,7 @@ class ResourceRequisition(Base):
 
     requester = relationship("User", foreign_keys=[user_id])
     reviewer = relationship("User", foreign_keys=[reviewed_by])
+    assigned_user = relationship("User", foreign_keys=[assigned_to])
 class EventApproval(Base):
     __tablename__ = "event_approvals"
 
@@ -489,6 +503,11 @@ class EventApproval(Base):
     )
     user_id: Mapped[int] = mapped_column(
         UnsignedBigInt, ForeignKey("users.user_id"), nullable=False
+    )
+    assigned_to: Mapped[int | None] = mapped_column(
+        UnsignedBigInt,
+        ForeignKey("users.user_id"),
+        nullable=True,
     )
     event_name: Mapped[str] = mapped_column(String(150), nullable=False)
     event_type: Mapped[str] = mapped_column(String(40), nullable=False)
@@ -522,6 +541,7 @@ class EventApproval(Base):
 
     requester = relationship("User", foreign_keys=[user_id])
     reviewer = relationship("User", foreign_keys=[reviewed_by])
+    assigned_user = relationship("User", foreign_keys=[assigned_to])
 class Notification(Base):
     __tablename__ = "notifications"
 

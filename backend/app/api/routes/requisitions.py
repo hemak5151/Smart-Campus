@@ -11,7 +11,8 @@ from app.schemas.requisition import (
     RequisitionStatusUpdate,
 )
 from app.services.notifications import create_notification
-
+from app.services.approval_workflows import start_configured_approval, prevent_direct_approval_bypass
+from app.api.permissions import require_permission, require_staff_access
 router = APIRouter(
     prefix="/api/v1/requisitions",
     tags=["Purchase and Resource Requisitions"],
@@ -51,6 +52,14 @@ def create_requisition(
     )
 
     db.add(requisition)
+    db.flush()
+    start_configured_approval(
+        db=db,
+        module_code="REQUISITION",
+        subject_type="REQUISITION",
+        subject_id=requisition.requisition_id,
+        initiated_by=current_user.user_id,
+    )
     db.commit()
     db.refresh(requisition)
 
@@ -100,6 +109,12 @@ def update_requisition_status(
         )
 
     new_status = data.status.upper()
+    if new_status in {"APPROVED", "REJECTED"}:
+        prevent_direct_approval_bypass(
+            db=db,
+            subject_type="REQUISITION",
+            subject_id=requisition.requisition_id,
+        )
 
     allowed_transitions = {
         "PENDING": {"APPROVED", "REJECTED"},
@@ -129,4 +144,58 @@ def update_requisition_status(
     db.commit()
     db.refresh(requisition)
 
+    return requisition
+@router.get("/my-tasks", response_model=list[RequisitionResponse])
+def get_my_requisition_tasks(
+    current_user: User = Depends(require_staff_access()),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(ResourceRequisition)
+        .filter(
+            ResourceRequisition.assigned_to == current_user.user_id
+        )
+        .order_by(ResourceRequisition.created_at.desc())
+        .all()
+    )
+
+
+@router.patch("/my-tasks/{requisition_id}/status",
+              response_model=RequisitionResponse)
+def update_my_requisition_task(
+    requisition_id: int,
+    data: RequisitionStatusUpdate,
+    current_user: User = Depends(require_staff_access()),
+    db: Session = Depends(get_db),
+):
+    requisition = db.query(ResourceRequisition).filter(
+        ResourceRequisition.requisition_id == requisition_id,
+        ResourceRequisition.assigned_to == current_user.user_id,
+    ).first()
+
+    if requisition is None:
+        raise HTTPException(status_code=404, detail="Assigned task not found.")
+
+    new_status = data.status.upper()
+
+    if new_status not in {"COMPLETED"} or requisition.status != "APPROVED":
+        raise HTTPException(
+            status_code=400,
+            detail="Only approved requisitions can be marked completed.",
+        )
+
+    requisition.status = "COMPLETED"
+    requisition.remarks = data.remarks
+
+    create_notification(
+        db=db,
+        recipient_id=requisition.user_id,
+        title="Requisition Update",
+        message=f"Your requisition '{requisition.item_name}' has been completed.",
+        related_module="REQUISITION",
+        related_record_id=requisition.requisition_id,
+    )
+
+    db.commit()
+    db.refresh(requisition)
     return requisition

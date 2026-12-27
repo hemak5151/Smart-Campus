@@ -19,8 +19,10 @@ class StaffRequestResponse(BaseModel):
     status: str
     remarks: str | None
     reviewed_by: int | None
+    assigned_to: int | None = None
     created_at: datetime
     updated_at: datetime
+    
 
 
 class StaffRequestStatusUpdate(BaseModel):

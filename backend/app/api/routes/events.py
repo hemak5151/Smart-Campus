@@ -11,7 +11,8 @@ from app.schemas.event import (
     EventStatusUpdate,
 )
 from app.services.notifications import create_notification
-
+from app.services.approval_workflows import start_configured_approval, prevent_direct_approval_bypass
+from app.api.permissions import require_permission, require_staff_access
 router = APIRouter(
     prefix="/api/v1/events",
     tags=["Event and Activity Approvals"],
@@ -60,6 +61,14 @@ def create_event(
     )
 
     db.add(event)
+    db.flush()
+    start_configured_approval(
+        db=db,
+        module_code="EVENT",
+        subject_type="EVENT",
+        subject_id=event.event_id,
+        initiated_by=current_user.user_id,
+    )
     db.commit()
     db.refresh(event)
 
@@ -111,6 +120,12 @@ def update_event_status(
         )
 
     new_status = data.status.upper()
+    if new_status in {"APPROVED", "REJECTED"}:
+        prevent_direct_approval_bypass(
+            db=db,
+            subject_type="EVENT",
+            subject_id=event.event_id,
+        )
 
     allowed_transitions = {
         "PENDING": {"APPROVED", "REJECTED"},
@@ -129,6 +144,7 @@ def update_event_status(
     event.status = new_status
     event.remarks = data.remarks
     event.reviewed_by = current_user.user_id
+    
     create_notification(
     	db=db,
     	recipient_id=event.user_id,
@@ -141,4 +157,58 @@ def update_event_status(
     db.commit()
     db.refresh(event)
 
+    return event
+@router.get("/my-tasks", response_model=list[EventResponse])
+def get_my_event_tasks(
+    current_user: User = Depends(require_staff_access()),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(EventApproval)
+        .filter(EventApproval.assigned_to == current_user.user_id)
+        .order_by(EventApproval.created_at.desc())
+        .all()
+    )
+
+
+@router.patch("/my-tasks/{event_id}/status", response_model=EventResponse)
+def update_my_event_task(
+    event_id: int,
+    data: EventStatusUpdate,
+    current_user: User = Depends(require_staff_access()),
+    db: Session = Depends(get_db),
+):
+    event = db.query(EventApproval).filter(
+        EventApproval.event_id == event_id,
+        EventApproval.assigned_to == current_user.user_id,
+    ).first()
+
+    if event is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Assigned task not found.",
+        )
+
+    new_status = data.status.upper()
+
+    if event.status != "APPROVED" or new_status != "COMPLETED":
+        raise HTTPException(
+            status_code=400,
+            detail="Only approved events can be marked completed.",
+        )
+
+    event.status = new_status
+    event.remarks = data.remarks
+
+    create_notification(
+        db=db,
+        recipient_id=event.user_id,
+        title="Event Update",
+        message=f"Your event '{event.event_name}' has been completed.",
+        related_module="EVENT",
+        related_record_id=event.event_id,
+    )
+
+    db.commit()
+    db.refresh(event)
     return event

@@ -112,14 +112,102 @@ def get_category_id(db: Session, category_name: str):
     return category.category_id if category else None
 
 
+# ---------------------------------------------------------
+# ASSIGNMENT CONDITION EVALUATION
+# ---------------------------------------------------------
+
+def assignment_conditions_match(rule, record):
+    conditions = rule.conditions or {}
+
+    if not isinstance(conditions, dict):
+        return False
+
+    allowed_fields = {
+        "status",
+        "category",
+        "subject",
+        "description",
+        "location",
+    }
+
+    for field, expected in conditions.items():
+
+        # Existing seed rules use this as metadata.
+        if field == "seed_data":
+            continue
+
+        if field not in allowed_fields:
+            return False
+
+        actual = getattr(record, field, None)
+
+        if isinstance(expected, dict):
+
+            for operator, value in expected.items():
+
+                if operator == "eq":
+                    matched = actual == value
+
+                elif operator == "ne":
+                    matched = actual != value
+
+                elif operator == "in":
+                    matched = (
+                        actual in value
+                        if isinstance(value, list)
+                        else False
+                    )
+
+                elif operator == "not_in":
+                    matched = (
+                        actual not in value
+                        if isinstance(value, list)
+                        else False
+                    )
+
+                elif operator == "contains":
+                    matched = (
+                        isinstance(actual, str)
+                        and str(value) in actual
+                    )
+
+                elif operator == "icontains":
+                    matched = (
+                        isinstance(actual, str)
+                        and str(value).casefold() in actual.casefold()
+                    )
+
+                else:
+                    return False
+
+                if not matched:
+                    return False
+
+        else:
+            if isinstance(actual, str) and isinstance(expected, str):
+                if actual.casefold() != expected.casefold():
+                    return False
+
+            elif actual != expected:
+                return False
+
+    return True
+
+
+# ---------------------------------------------------------
+# ASSIGNMENT RULE MATCHING
+# ---------------------------------------------------------
+
 def get_matching_assignment_rule(
     db: Session,
     module_code: str,
     category: str,
     department_id: int | None,
+    record=None,
 ):
     mapped_category = CATEGORY_ALIASES.get(
-        category.strip().upper(), category.strip()
+        category.strip().upper(),
+        category.strip(),
     )
 
     category_id = get_category_id(db, mapped_category)
@@ -133,6 +221,7 @@ def get_matching_assignment_rule(
     ).all()
 
     for rule in rules:
+
         if rule.request_category_id is not None:
             if rule.request_category_id != category_id:
                 continue
@@ -141,10 +230,17 @@ def get_matching_assignment_rule(
             if rule.department_id != department_id:
                 continue
 
+        if not assignment_conditions_match(rule, record):
+            continue
+
         return rule
 
     return None
 
+
+# ---------------------------------------------------------
+# ELIGIBLE ASSIGNEES
+# ---------------------------------------------------------
 
 def get_target_users(
     db: Session,
@@ -157,12 +253,22 @@ def get_target_users(
     )
 
     if user_id is not None:
-        query = query.filter(User.user_id == user_id)
+
+        query = query.filter(
+            User.user_id == user_id
+        )
 
     elif role_id is not None:
+
         query = (
-            query.join(UserRole, User.user_id == UserRole.user_id)
-            .join(Role, UserRole.role_id == Role.role_id)
+            query.join(
+                UserRole,
+                User.user_id == UserRole.user_id,
+            )
+            .join(
+                Role,
+                UserRole.role_id == Role.role_id,
+            )
             .filter(
                 UserRole.role_id == role_id,
                 Role.is_active == True,
@@ -173,15 +279,60 @@ def get_target_users(
         return []
 
     if department_id is not None:
-        query = query.filter(User.department_id == department_id)
+        query = query.filter(
+            User.department_id == department_id
+        )
 
-    return query.distinct().order_by(User.user_id.asc()).all()
+    return query.distinct().order_by(
+        User.user_id.asc()
+    ).all()
 
+
+# ---------------------------------------------------------
+# FAIR WORKLOAD DISTRIBUTION
+# ---------------------------------------------------------
+
+def get_assignment_workload(db: Session, user_id: int) -> int:
+
+    staff_load = db.query(StaffRequest).filter(
+        StaffRequest.assigned_to == user_id,
+        StaffRequest.status == "PENDING",
+    ).count()
+
+    complaint_load = db.query(MaintenanceComplaint).filter(
+        MaintenanceComplaint.assigned_to == user_id,
+        MaintenanceComplaint.status.in_(
+            ["OPEN", "IN_PROGRESS"]
+        ),
+    ).count()
+
+    return staff_load + complaint_load
+
+
+def select_fair_assignee(db: Session, targets):
+
+    if not targets:
+        return None
+
+    return min(
+        targets,
+        key=lambda user: (
+            get_assignment_workload(db, user.user_id),
+            user.user_id,
+        ),
+    )
+
+
+# ---------------------------------------------------------
+# AUTOMATIC TASK ASSIGNMENT
+# ---------------------------------------------------------
 
 def process_assignment_rules(db: Session):
-    # Staff requests: route to the configured HOD/user through notification.
+
+    # Staff requests
     staff_requests = db.query(StaffRequest).filter(
-        StaffRequest.status == "PENDING"
+        StaffRequest.status == "PENDING",
+        StaffRequest.assigned_to.is_(None),
     ).all()
 
     for record in staff_requests:
@@ -193,10 +344,8 @@ def process_assignment_rules(db: Session):
             continue
 
         rule = get_matching_assignment_rule(
-            db,
-            "STAFF_REQUEST",
-            record.category,
-            requester.department_id,
+            db, "STAFF_REQUEST", record.category,
+            requester.department_id, record
         )
 
         if not rule:
@@ -208,21 +357,21 @@ def process_assignment_rules(db: Session):
             user_id=rule.assign_to_user_id,
             department_id=rule.department_id,
         )
+        assignee = select_fair_assignee(db, targets)
 
-        for target in targets:
-            send_notification_once(
-                db,
-                target.user_id,
-                "Task Assignment",
-                (
-                    f"Staff request '{record.subject}' has been routed "
-                    f"to you under assignment rule '{rule.rule_name}'."
-                ),
-                "STAFF_REQUEST",
-                record.request_id,
-            )
+        if not assignee:
+            continue
 
-    # Complaints: assign an actual user because this table has assigned_to.
+        record.assigned_to = assignee.user_id
+
+        send_notification_once(
+            db, assignee.user_id, "Task Assignment",
+            f"Staff request '{record.subject}' has been assigned to you under assignment rule '{rule.rule_name}'.",
+            "STAFF_REQUEST", record.request_id
+        )
+        db.flush()
+
+    # Maintenance complaints
     complaints = db.query(MaintenanceComplaint).filter(
         MaintenanceComplaint.status.in_(["OPEN", "IN_PROGRESS"]),
         MaintenanceComplaint.assigned_to.is_(None),
@@ -237,10 +386,8 @@ def process_assignment_rules(db: Session):
             continue
 
         rule = get_matching_assignment_rule(
-            db,
-            "MAINTENANCE_COMPLAINT",
-            record.category,
-            requester.department_id,
+            db, "MAINTENANCE_COMPLAINT", record.category,
+            requester.department_id, record
         )
 
         if not rule:
@@ -252,44 +399,139 @@ def process_assignment_rules(db: Session):
             user_id=rule.assign_to_user_id,
             department_id=rule.department_id,
         )
+        assignee = select_fair_assignee(db, targets)
 
-        if not targets:
+        if not assignee:
             continue
 
-        assignee = targets[0]
         record.assigned_to = assignee.user_id
 
         if record.status == "OPEN":
             record.status = "IN_PROGRESS"
 
         send_notification_once(
-            db,
-            assignee.user_id,
-            "Complaint Assigned",
-            (
-                f"Complaint '{record.subject}' has been assigned to you "
-                f"under assignment rule '{rule.rule_name}'."
-            ),
-            "COMPLAINT",
-            record.complaint_id,
+            db, assignee.user_id, "Complaint Assigned",
+            f"Complaint '{record.subject}' has been assigned to you under assignment rule '{rule.rule_name}'.",
+            "COMPLAINT", record.complaint_id
+        )
+        db.flush()
+
+    # Resource requisitions
+    requisitions = db.query(ResourceRequisition).filter(
+        ResourceRequisition.status == "PENDING",
+        ResourceRequisition.assigned_to.is_(None),
+    ).all()
+
+    for record in requisitions:
+        requester = db.query(User).filter(
+            User.user_id == record.user_id
+        ).first()
+
+        if not requester:
+            continue
+
+        rule = get_matching_assignment_rule(
+            db, "RESOURCE_REQUISITION", record.category,
+            requester.department_id, record
         )
 
+        if not rule:
+            continue
+
+        targets = get_target_users(
+            db,
+            role_id=rule.assign_to_role_id,
+            user_id=rule.assign_to_user_id,
+            department_id=rule.department_id,
+        )
+        assignee = select_fair_assignee(db, targets)
+
+        if not assignee:
+            continue
+
+        record.assigned_to = assignee.user_id
+
+        send_notification_once(
+            db, assignee.user_id, "Requisition Assigned",
+            f"Resource requisition '{record.item_name}' has been assigned to you under assignment rule '{rule.rule_name}'.",
+            "REQUISITION", record.requisition_id
+        )
+        db.flush()
+
+    # Event approvals
+    events = db.query(EventApproval).filter(
+        EventApproval.status == "PENDING",
+        EventApproval.assigned_to.is_(None),
+    ).all()
+
+    for record in events:
+        requester = db.query(User).filter(
+            User.user_id == record.user_id
+        ).first()
+
+        if not requester:
+            continue
+
+        rule = get_matching_assignment_rule(
+            db, "EVENT_APPROVAL", record.event_type,
+            requester.department_id, record
+        )
+
+        if not rule:
+            continue
+
+        targets = get_target_users(
+            db,
+            role_id=rule.assign_to_role_id,
+            user_id=rule.assign_to_user_id,
+            department_id=rule.department_id,
+        )
+        assignee = select_fair_assignee(db, targets)
+
+        if not assignee:
+            continue
+
+        record.assigned_to = assignee.user_id
+
+        send_notification_once(
+            db, assignee.user_id, "Event Assigned",
+            f"Event '{record.event_name}' has been assigned to you under assignment rule '{rule.rule_name}'.",
+            "EVENT", record.event_id
+        )
         db.flush()
 
 
+# ---------------------------------------------------------
+# PENDING REQUEST REMINDERS
+# ---------------------------------------------------------
+
 def process_request_reminders(db: Session, now: datetime):
-    for model, id_field, module_code, notification_module, title_field, statuses in MODULES:
+
+    for (
+        model,
+        id_field,
+        module_code,
+        notification_module,
+        title_field,
+        statuses,
+    ) in MODULES:
+
         records = db.query(model).filter(
             model.status.in_(statuses)
         ).all()
 
         for record in records:
-            created_at = normalize_datetime(record.created_at)
+
+            created_at = normalize_datetime(
+                record.created_at
+            )
 
             if created_at is None:
                 continue
 
-            if now - created_at < timedelta(hours=REMINDER_HOURS):
+            if now - created_at < timedelta(
+                hours=REMINDER_HOURS
+            ):
                 continue
 
             subject = getattr(record, title_field)
@@ -309,7 +551,12 @@ def process_request_reminders(db: Session, now: datetime):
             )
 
 
+# ---------------------------------------------------------
+# ESCALATION RULE PROCESSING
+# ---------------------------------------------------------
+
 def process_escalation_rules(db: Session, now: datetime):
+
     rules = db.query(EscalationRule).filter(
         EscalationRule.is_active == True
     ).order_by(
@@ -318,44 +565,73 @@ def process_escalation_rules(db: Session, now: datetime):
 
     module_lookup = {
         module_code: (
-            model, id_field, notification_module, title_field, statuses
+            model,
+            id_field,
+            notification_module,
+            title_field,
+            statuses,
         )
         for (
-            model, id_field, module_code,
-            notification_module, title_field, statuses
+            model,
+            id_field,
+            module_code,
+            notification_module,
+            title_field,
+            statuses,
         ) in MODULES
     }
 
     for rule in rules:
-        module_data = module_lookup.get(rule.module_code)
+
+        module_data = module_lookup.get(
+            rule.module_code
+        )
 
         if not module_data:
             continue
 
-        model, id_field, notification_module, title_field, statuses = module_data
+        (
+            model,
+            id_field,
+            notification_module,
+            title_field,
+            statuses,
+        ) = module_data
 
         records = db.query(model).filter(
             model.status.in_(statuses)
         ).all()
 
         for record in records:
-            created_at = normalize_datetime(record.created_at)
+
+            created_at = normalize_datetime(
+                record.created_at
+            )
 
             if created_at is None:
                 continue
 
-            age_minutes = (now - created_at).total_seconds() / 60
+            age_minutes = (
+                now - created_at
+            ).total_seconds() / 60
 
             if age_minutes < rule.threshold_minutes:
                 continue
 
-            record_id = getattr(record, id_field)
+            record_id = getattr(
+                record,
+                id_field,
+            )
 
-            already_escalated = db.query(EscalationHistory).filter(
+            already_escalated = db.query(
+                EscalationHistory
+            ).filter(
                 EscalationHistory.escalation_rule_id
                 == rule.escalation_rule_id,
-                EscalationHistory.module_code == rule.module_code,
-                EscalationHistory.record_id == record_id,
+                EscalationHistory.module_code
+                == rule.module_code,
+                EscalationHistory.record_id
+                == record_id,
             ).first()
 
             if already_escalated:
@@ -374,71 +650,131 @@ def process_escalation_rules(db: Session, now: datetime):
                 )
                 continue
 
-            subject = getattr(record, title_field)
+            subject = getattr(
+                record,
+                title_field,
+            )
+
             previous_assignee = (
                 record.assigned_to
-                if isinstance(record, MaintenanceComplaint)
+                if isinstance(
+                    record,
+                    (
+                        StaffRequest,
+                        MaintenanceComplaint,
+                    ),
+                )
                 else None
             )
+
             new_assignee = None
 
             action = rule.escalation_action
 
-            # Notify the configured users/role.
-            if action in ("NOTIFY", "NOTIFY_AND_REASSIGN"):
+            # Notify configured escalation recipients.
+            if action in (
+                "NOTIFY",
+                "NOTIFY_AND_REASSIGN",
+            ):
+
                 for target in targets:
+
                     send_notification_once(
                         db,
                         target.user_id,
-                        f"Task Escalation - Level {rule.escalation_level}",
                         (
-                            f"The item '{subject}' in {rule.module_code} "
-                            f"has crossed the configured escalation "
-                            f"threshold of {rule.threshold_minutes} minutes. "
-                            f"Please review it."
+                            f"Task Escalation - Level "
+                            f"{rule.escalation_level}"
+                        ),
+                        (
+                            f"The item '{subject}' in "
+                            f"{rule.module_code} has crossed "
+                            f"the configured escalation "
+                            f"threshold of "
+                            f"{rule.threshold_minutes} minutes. "
+                            "Please review it."
                         ),
                         notification_module,
                         record_id,
                     )
 
-            # Reassignment is supported only for complaints currently.
-            if action in ("REASSIGN", "NOTIFY_AND_REASSIGN"):
-                if isinstance(record, MaintenanceComplaint):
+            # Reassignment for modules with assigned_to fields.
+            if action in (
+                "REASSIGN",
+                "NOTIFY_AND_REASSIGN",
+            ):
+
+                if isinstance(
+                    record,
+                    (
+                        StaffRequest,
+                        MaintenanceComplaint,
+                    ),
+                ):
+
                     requester = db.query(User).filter(
                         User.user_id == record.user_id
                     ).first()
 
                     if requester:
-                        assignment_rule = get_matching_assignment_rule(
-                            db,
-                            "MAINTENANCE_COMPLAINT",
-                            record.category,
-                            requester.department_id,
+
+                        module_code = (
+                            "STAFF_REQUEST"
+                            if isinstance(record, StaffRequest)
+                            else "MAINTENANCE_COMPLAINT"
+                        )
+
+                        assignment_rule = (
+                            get_matching_assignment_rule(
+                                db,
+                                module_code,
+                                record.category,
+                                requester.department_id,
+                                record,
+                            )
                         )
 
                         if assignment_rule:
-                            eligible_targets = get_target_users(
-                                db,
-                                role_id=assignment_rule.assign_to_role_id,
-                                user_id=assignment_rule.assign_to_user_id,
-                                department_id=assignment_rule.department_id,
+
+                            eligible_targets = (
+                                get_target_users(
+                                    db,
+                                    role_id=(
+                                        assignment_rule.assign_to_role_id
+                                    ),
+                                    user_id=(
+                                        assignment_rule.assign_to_user_id
+                                    ),
+                                    department_id=(
+                                        assignment_rule.department_id
+                                    ),
+                                )
                             )
 
                             eligible_targets = [
-                                target for target in eligible_targets
+                                target
+                                for target in eligible_targets
                                 if target.user_id != record.assigned_to
                             ]
 
-                            if eligible_targets:
-                                new_assignee = eligible_targets[0].user_id
+                            assignee = select_fair_assignee(
+                                db,
+                                eligible_targets,
+                            )
+
+                            if assignee:
+
+                                new_assignee = assignee.user_id
                                 record.assigned_to = new_assignee
 
                                 send_notification_once(
                                     db,
                                     new_assignee,
-                                    "Complaint Reassigned",
                                     (
-                                        f"Complaint '{subject}' has been "
+                                        "Task Reassigned"
+                                    ),
+                                    (
+                                        f"'{subject}' has been "
                                         "reassigned to you through "
                                         "the escalation process."
                                     ),
@@ -454,7 +790,8 @@ def process_escalation_rules(db: Session, now: datetime):
                 new_assignee_id=new_assignee,
                 escalation_level=rule.escalation_level,
                 escalation_reason=(
-                    f"Record exceeded {rule.threshold_minutes} minutes "
+                    f"Record exceeded "
+                    f"{rule.threshold_minutes} minutes "
                     f"under rule '{rule.rule_name}'."
                 ),
             )
@@ -463,10 +800,16 @@ def process_escalation_rules(db: Session, now: datetime):
             db.flush()
 
 
+# ---------------------------------------------------------
+# SCHEDULER
+# ---------------------------------------------------------
+
 def check_pending_requests():
+
     db = SessionLocal()
 
     try:
+
         now = datetime.now()
 
         process_assignment_rules(db)
@@ -474,18 +817,27 @@ def check_pending_requests():
         process_escalation_rules(db, now)
 
         db.commit()
-        logger.info("Pending request automation completed.")
+
+        logger.info(
+            "Pending request automation completed."
+        )
 
     except Exception:
+
         db.rollback()
-        logger.exception("Pending request automation failed.")
+
+        logger.exception(
+            "Pending request automation failed."
+        )
 
     finally:
         db.close()
 
 
 def start_pending_scheduler():
+
     if not scheduler.running:
+
         scheduler.add_job(
             check_pending_requests,
             trigger="interval",
@@ -494,11 +846,22 @@ def start_pending_scheduler():
             replace_existing=True,
             next_run_time=datetime.now(),
         )
+
         scheduler.start()
-        logger.info("Pending request scheduler started.")
+
+        logger.info(
+            "Pending request scheduler started."
+        )
 
 
 def stop_pending_scheduler():
+
     if scheduler.running:
-        scheduler.shutdown(wait=False)
-        logger.info("Pending request scheduler stopped.")
+
+        scheduler.shutdown(
+            wait=False
+        )
+
+        logger.info(
+            "Pending request scheduler stopped."
+        )

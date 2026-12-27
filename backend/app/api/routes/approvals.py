@@ -9,6 +9,7 @@ from app.db.database import get_db
 from app.models import (
     User,
     UserRole,
+    Role,
     ApprovalWorkflow,
     ApprovalStep,
     ApprovalInstance,
@@ -54,6 +55,31 @@ def get_subject(db: Session, subject_type: str, subject_id: int):
         raise HTTPException(status_code=404, detail="Subject not found.")
 
     return subject
+
+
+def can_user_act_on_step(db: Session, step: ApprovalStep | None, user: User) -> bool:
+    if not step:
+        return False
+
+    if step.approver_user_id:
+        authorized = step.approver_user_id == user.user_id
+    else:
+        authorized = (
+            db.query(UserRole)
+            .join(Role, Role.role_id == UserRole.role_id)
+            .filter(
+                UserRole.user_id == user.user_id,
+                UserRole.role_id == step.approver_role_id,
+                Role.is_active.is_(True),
+            )
+            .first()
+            is not None
+        )
+
+    if step.department_id and user.department_id != step.department_id:
+        authorized = False
+
+    return authorized
 
 
 def notify_step_approvers(db: Session, step: ApprovalStep, instance_id: int):
@@ -104,6 +130,24 @@ def create_workflow(
             detail="Invalid module code.",
         )
 
+    existing_workflow = (
+        db.query(ApprovalWorkflow)
+        .filter(
+            ApprovalWorkflow.module_code == module_code,
+            ApprovalWorkflow.is_active.is_(True),
+        )
+        .first()
+    )
+
+    if existing_workflow:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"An active approval workflow already exists for "
+                f"{module_code}. Deactivate it before creating another."
+            ),
+        )
+
     orders = [step.step_order for step in data.steps]
 
     if len(orders) != len(set(orders)):
@@ -118,6 +162,44 @@ def create_workflow(
                 status_code=400,
                 detail="Each step must specify either an approver user or an approver role.",
             )
+
+        if step.approver_user_id:
+            approver = (
+                db.query(User)
+                .filter(
+                    User.user_id == step.approver_user_id,
+                    User.account_status == "ACTIVE",
+                )
+                .first()
+            )
+            if not approver:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Approver user {step.approver_user_id} does not exist or is inactive.",
+                )
+
+            if step.department_id and approver.department_id != step.department_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The selected user approver does not belong to the specified department.",
+                )
+
+        else:
+            from app.models import Role
+
+            role = (
+                db.query(Role)
+                .filter(
+                    Role.role_id == step.approver_role_id,
+                    Role.is_active.is_(True),
+                )
+                .first()
+            )
+            if not role:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Approver role {step.approver_role_id} does not exist or is inactive.",
+                )
 
     workflow = ApprovalWorkflow(
         workflow_name=data.workflow_name,
@@ -302,6 +384,13 @@ def list_instances(
             "subject_type": item.subject_type,
             "subject_id": item.subject_id,
             "current_step_id": item.current_step_id,
+            "can_act": can_user_act_on_step(
+                db,
+                db.query(ApprovalStep)
+                .filter(ApprovalStep.step_id == item.current_step_id)
+                .first(),
+                current_user,
+            ) if item.approval_status == "IN_PROGRESS" else False,
             "initiated_by": item.initiated_by,
             "approval_status": item.approval_status,
             "started_at": item.started_at,
@@ -351,21 +440,7 @@ def take_approval_action(
     if not step:
         raise HTTPException(status_code=400, detail="Current approval step not found.")
 
-    if step.approver_user_id:
-        authorized = step.approver_user_id == current_user.user_id
-    else:
-        authorized = (
-            db.query(UserRole)
-            .filter(
-                UserRole.user_id == current_user.user_id,
-                UserRole.role_id == step.approver_role_id,
-            )
-            .first()
-            is not None
-        )
-
-    if step.department_id and current_user.department_id != step.department_id:
-        authorized = False
+    authorized = can_user_act_on_step(db, step, current_user)
 
     if not authorized:
         raise HTTPException(

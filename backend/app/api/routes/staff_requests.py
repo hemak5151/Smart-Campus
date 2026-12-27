@@ -2,7 +2,7 @@
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
-from app.api.permissions import require_permission
+from app.api.permissions import require_permission, require_staff_access
 from app.db.database import get_db
 from app.models import StaffRequest, User
 from app.schemas.staff_request import (
@@ -12,6 +12,7 @@ from app.schemas.staff_request import (
 )
 
 from app.services.notifications import create_notification
+from app.services.approval_workflows import start_configured_approval, prevent_direct_approval_bypass
 router = APIRouter(
     prefix="/api/v1/requests",
     tags=["Faculty and Staff Requests"],
@@ -45,6 +46,14 @@ def create_request(
     )
 
     db.add(request)
+    db.flush()
+    start_configured_approval(
+        db=db,
+        module_code="STAFF_REQUEST",
+        subject_type="STAFF_REQUEST",
+        subject_id=request.request_id,
+        initiated_by=current_user.user_id,
+    )
     db.commit()
     db.refresh(request)
     return request
@@ -90,6 +99,12 @@ def update_request_status(
         raise HTTPException(status_code=404, detail="Request not found.")
 
     new_status = data.status.upper()
+    if new_status in {"APPROVED", "REJECTED"}:
+        prevent_direct_approval_bypass(
+            db=db,
+            subject_type="STAFF_REQUEST",
+            subject_id=request.request_id,
+        )
 
     if request.status == "PENDING":
         if new_status not in {"APPROVED", "REJECTED"}:
@@ -120,6 +135,60 @@ def update_request_status(
     	related_module="STAFF_REQUEST",
     	related_record_id=request.request_id,
 )
+
+    db.commit()
+    db.refresh(request)
+    return request
+# -------------------- MY TASKS APIs --------------------
+
+@router.get("/my-tasks", response_model=list[StaffRequestResponse])
+def get_my_staff_request_tasks(
+    current_user: User = Depends(require_staff_access()),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(StaffRequest)
+        .filter(StaffRequest.assigned_to == current_user.user_id)
+        .order_by(StaffRequest.created_at.desc())
+        .all()
+    )
+
+
+@router.patch("/my-tasks/{request_id}/status",
+              response_model=StaffRequestResponse)
+def update_my_staff_request_task(
+    request_id: int,
+    data: StaffRequestStatusUpdate,
+    current_user: User = Depends(require_staff_access()),
+    db: Session = Depends(get_db),
+):
+    request = db.query(StaffRequest).filter(
+        StaffRequest.request_id == request_id,
+        StaffRequest.assigned_to == current_user.user_id,
+    ).first()
+
+    if request is None:
+        raise HTTPException(status_code=404, detail="Assigned task not found.")
+
+    new_status = data.status.upper()
+
+    if request.status != "APPROVED" or new_status != "COMPLETED":
+        raise HTTPException(
+            status_code=400,
+            detail="Only approved staff requests can be marked completed.",
+        )
+
+    request.status = "COMPLETED"
+    request.remarks = data.remarks
+
+    create_notification(
+        db=db,
+        recipient_id=request.user_id,
+        title="Staff Request Update",
+        message=f"Your request '{request.subject}' has been completed.",
+        related_module="STAFF_REQUEST",
+        related_record_id=request.request_id,
+    )
 
     db.commit()
     db.refresh(request)

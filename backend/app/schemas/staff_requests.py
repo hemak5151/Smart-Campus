@@ -50,14 +50,14 @@ def create_request(
     return request
 
 
-@router.get("/", response_model=list[StaffRequestResponse])
-def get_my_requests(
+@router.get("/assigned", response_model=list[StaffRequestResponse])
+def get_assigned_requests(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     return (
         db.query(StaffRequest)
-        .filter(StaffRequest.user_id == current_user.user_id)
+        .filter(StaffRequest.assigned_to == current_user.user_id)
         .order_by(StaffRequest.created_at.desc())
         .all()
     )
