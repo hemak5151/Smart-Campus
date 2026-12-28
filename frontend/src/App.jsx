@@ -116,6 +116,14 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
 
+  const [assignedWork, setAssignedWork] = useState({
+    total: 0,
+    inProgress: 0,
+    completed: 0,
+  });
+  const [assignedWorkLoading, setAssignedWorkLoading] = useState(false);
+  const [assignedWorkError, setAssignedWorkError] = useState("");
+
   async function fetchCurrentUser(token) {
     const response = await fetch(`${API_BASE}/auth/me`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -128,6 +136,7 @@ function App() {
     return response.json();
   }
 
+  // Restore logged-in session
   useEffect(() => {
     async function restoreSession() {
       const token = localStorage.getItem(TOKEN_KEY);
@@ -147,8 +156,11 @@ function App() {
     restoreSession();
   }, []);
 
+  // Load dashboard summary
   useEffect(() => {
     if (!user) return;
+
+    let cancelled = false;
 
     async function loadDashboard() {
       setSummaryLoading(true);
@@ -168,17 +180,107 @@ function App() {
           );
         }
 
-        setSummary(await response.json());
+        const data = await response.json();
+
+        if (!cancelled) {
+          setSummary(data);
+        }
       } catch (err) {
-        setSummaryError(err.message);
+        if (!cancelled) {
+          setSummaryError(err.message);
+        }
       } finally {
-        setSummaryLoading(false);
+        if (!cancelled) {
+          setSummaryLoading(false);
+        }
       }
     }
 
     loadDashboard();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, activePage]);
+
+  // Load individual assigned work for STAFF
+  useEffect(() => {
+    const isStaff = user?.roles?.some((role) => role.role_code === "STAFF");
+
+    if (!user || !isStaff) {
+      setAssignedWork({ total: 0, inProgress: 0, completed: 0 });
+      setAssignedWorkError("");
+      setAssignedWorkLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadAssignedWork() {
+      setAssignedWorkLoading(true);
+      setAssignedWorkError("");
+
+      try {
+        const token = localStorage.getItem(TOKEN_KEY);
+
+        const endpoints = [
+          "complaints/my-tasks",
+          "requests/my-tasks",
+          "requisitions/my-tasks",
+          "events/my-tasks",
+        ];
+
+        const responses = await Promise.all(
+          endpoints.map((endpoint) =>
+            fetch(`${API_BASE}/${endpoint}`, {
+              headers: { Authorization: `Bearer ${token}` },
+            }),
+          ),
+        );
+
+        if (responses.some((response) => !response.ok)) {
+          throw new Error("Unable to load your assigned work.");
+        }
+
+        const taskGroups = await Promise.all(
+          responses.map((response) => response.json()),
+        );
+
+        const tasks = taskGroups.flat();
+
+        const completedStatuses = ["RESOLVED", "COMPLETED"];
+
+        const counts = {
+          total: tasks.length,
+          inProgress: tasks.filter((task) => task.status === "IN_PROGRESS")
+            .length,
+          completed: tasks.filter((task) =>
+            completedStatuses.includes(task.status),
+          ).length,
+        };
+
+        if (!cancelled) {
+          setAssignedWork(counts);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAssignedWorkError(err.message);
+        }
+      } finally {
+        if (!cancelled) {
+          setAssignedWorkLoading(false);
+        }
+      }
+    }
+
+    loadAssignedWork();
+
+    return () => {
+      cancelled = true;
+    };
   }, [user]);
 
+  // Refresh unread notification count
   useEffect(() => {
     if (!user) {
       setUnreadCount(0);
@@ -222,6 +324,7 @@ function App() {
     };
   }, [user, activePage]);
 
+  // Login
   async function handleLogin(event) {
     event.preventDefault();
     setError("");
@@ -253,12 +356,14 @@ function App() {
     }
   }
 
+  // Logout
   function handleLogout() {
     localStorage.removeItem(TOKEN_KEY);
     setUser(null);
     setEmail("");
     setPassword("");
     setSummary(null);
+    setAssignedWork({ total: 0, inProgress: 0, completed: 0 });
     setActivePage("Overview");
     setError("");
   }
@@ -607,6 +712,81 @@ function App() {
                 </section>
               )}
 
+              {/* STAFF: Individual assigned-work overview */}
+              {roleCodes.includes("STAFF") && (
+                <section className="assigned-work-section">
+                  <div className="section-heading">
+                    <div>
+                      <p className="eyebrow">YOUR TASKS</p>
+                      <h2>My Assigned Work</h2>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => setActivePage("My Tasks")}
+                    >
+                      View all tasks →
+                    </button>
+                  </div>
+
+                  {assignedWorkLoading && (
+                    <div className="info-banner">
+                      Loading your assigned work...
+                    </div>
+                  )}
+
+                  {assignedWorkError && (
+                    <div className="info-banner">{assignedWorkError}</div>
+                  )}
+
+                  {!assignedWorkLoading && !assignedWorkError && (
+                    <div className="stats-grid">
+                      {[
+                        {
+                          key: "total",
+                          label: "Total Assigned",
+                          color: "blue",
+                          icon: "ClipboardList",
+                        },
+                        {
+                          key: "inProgress",
+                          label: "In Progress",
+                          color: "orange",
+                          icon: "Clock",
+                        },
+                        {
+                          key: "completed",
+                          label: "Completed",
+                          color: "green",
+                          icon: "CheckCircle",
+                        },
+                      ].map((card) => (
+                        <button
+                          type="button"
+                          className="stat-card stat-card-button"
+                          key={card.key}
+                          onClick={() => setActivePage("My Tasks")}
+                          aria-label={`View ${card.label} tasks`}
+                        >
+                          <div className={`stat-icon ${card.color}`}>
+                            {iconSymbol(card.icon)}
+                          </div>
+
+                          <div className="stat-label">{card.label}</div>
+
+                          <div className="stat-value">
+                            {assignedWork[card.key]}
+                          </div>
+
+                          <span className="stat-card-hint">View tasks →</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
               <section className="dashboard-lower">
                 <article className="welcome-card">
                   <p className="eyebrow">YOUR WORKSPACE</p>
@@ -683,6 +863,8 @@ function iconSymbol(name) {
     Bell: "♧",
     ListChecks: "☷",
     DoorOpen: "▣",
+    Clock: "◷",
+    CheckCircle: "✓",
   };
 
   return symbols[name] || "•";
