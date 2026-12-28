@@ -16,24 +16,26 @@ def notify_step_approvers(
     step: ApprovalStep,
     instance_id: int,
 ):
+    query = db.query(User).filter(
+        User.account_status == "ACTIVE"
+    )
+
     if step.approver_user_id:
-        recipients = [step.approver_user_id]
+        query = query.filter(
+            User.user_id == step.approver_user_id
+        )
     else:
         query = (
-            db.query(User)
-            .join(UserRole, UserRole.user_id == User.user_id)
-            .filter(
-                UserRole.role_id == step.approver_role_id,
-                User.account_status == "ACTIVE",
-            )
+            query.join(UserRole, UserRole.user_id == User.user_id)
+            .filter(UserRole.role_id == step.approver_role_id)
         )
 
-        if step.department_id:
-            query = query.filter(
-                User.department_id == step.department_id
-            )
+    if step.department_id:
+        query = query.filter(
+            User.department_id == step.department_id
+        )
 
-        recipients = [user.user_id for user in query.all()]
+    recipients = query.all()
 
     if not recipients:
         raise HTTPException(
@@ -44,10 +46,10 @@ def notify_step_approvers(
             ),
         )
 
-    for recipient_id in recipients:
+    for user in recipients:
         create_notification(
             db=db,
-            recipient_id=recipient_id,
+            recipient_id=user.user_id,
             title="Approval Required",
             message=(
                 f"Approval instance #{instance_id} is awaiting your action."
@@ -55,7 +57,6 @@ def notify_step_approvers(
             related_module="APPROVAL",
             related_record_id=instance_id,
         )
-
 
 def start_configured_approval(
     db: Session,
