@@ -114,6 +114,7 @@ function App() {
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   async function fetchCurrentUser(token) {
     const response = await fetch(`${API_BASE}/auth/me`, {
@@ -177,6 +178,49 @@ function App() {
 
     loadDashboard();
   }, [user]);
+
+  useEffect(() => {
+    if (!user) {
+      setUnreadCount(0);
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadUnreadCount() {
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (!token) return;
+
+      try {
+        const response = await fetch(`${API_BASE}/notifications/unread`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+
+        if (!response.ok) return;
+
+        const data = await response.json();
+
+        const unreadItems = Array.isArray(data)
+          ? data
+          : data.notifications || data.items || [];
+
+        if (!cancelled) {
+          setUnreadCount(unreadItems.length);
+        }
+      } catch (err) {
+        console.error("Unable to refresh unread notification count:", err);
+      }
+    }
+
+    loadUnreadCount();
+
+    const intervalId = setInterval(loadUnreadCount, 30000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, [user, activePage]);
 
   async function handleLogin(event) {
     event.preventDefault();
@@ -359,7 +403,11 @@ function App() {
             >
               <span className="nav-symbol">{iconSymbol(icon)}</span>
               <span>{label}</span>
-              {label === "Notifications" && <span className="nav-dot" />}
+              {label === "Notifications" && unreadCount > 0 && (
+                <span className="nav-unread-count">
+                  {unreadCount > 99 ? "99+" : unreadCount}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -482,7 +530,10 @@ function App() {
               currentUser={user}
             />
           ) : activePage === "Notifications" ? (
-            <NotificationsPage token={localStorage.getItem(TOKEN_KEY)} />
+            <NotificationsPage
+              token={localStorage.getItem(TOKEN_KEY)}
+              onUnreadCountChange={setUnreadCount}
+            />
           ) : activePage === "Analytics & Reports" ? (
             <AnalyticsPage token={localStorage.getItem(TOKEN_KEY)} />
           ) : activePage === "My Tasks" ? (
@@ -513,18 +564,46 @@ function App() {
                 <section className="stats-grid">
                   {dashboardCards
                     .filter((card) => summary[card.key] !== undefined)
-                    .map((card) => (
-                      <article className="stat-card" key={card.key}>
-                        <div className={`stat-icon ${card.color}`}>
-                          {iconSymbol(card.icon)}
-                        </div>
+                    .map((card) => {
+                      const pageTargets = {
+                        total_users: ["User Management"],
+                        total_rooms: ["Room & Lab Booking"],
+                        pending_bookings: ["Room & Lab Booking"],
+                        pending_staff_requests: [
+                          "Staff Requests",
+                          "My Requests",
+                        ],
+                        open_complaints: ["Complaints"],
+                        pending_requisitions: ["Requisitions"],
+                        pending_events: ["Event Approvals", "Events"],
+                      };
 
-                        <div className="stat-label">{card.label}</div>
-                        <div className="stat-value">
-                          {summary[card.key] ?? 0}
-                        </div>
-                      </article>
-                    ))}
+                      const targetPage = pageTargets[card.key]?.find((page) =>
+                        uniqueMenuItems.some((item) => item[0] === page),
+                      );
+
+                      if (!targetPage) return null;
+
+                      return (
+                        <button
+                          type="button"
+                          className="stat-card stat-card-button"
+                          key={card.key}
+                          onClick={() => setActivePage(targetPage)}
+                          aria-label={`View ${card.label}`}
+                        >
+                          <div className={`stat-icon ${card.color}`}>
+                            {iconSymbol(card.icon)}
+                          </div>
+
+                          <div className="stat-label">{card.label}</div>
+                          <div className="stat-value">
+                            {summary[card.key] ?? 0}
+                          </div>
+                          <span className="stat-card-hint">View details →</span>
+                        </button>
+                      );
+                    })}
                 </section>
               )}
 

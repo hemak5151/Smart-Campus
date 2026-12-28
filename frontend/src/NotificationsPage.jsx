@@ -3,7 +3,7 @@ import "./NotificationsPage.css";
 
 const API_BASE = "http://127.0.0.1:8000/api/v1";
 
-function NotificationsPage({ token }) {
+function NotificationsPage({ token, onUnreadCountChange }) {
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -42,12 +42,13 @@ function NotificationsPage({ token }) {
 
       setNotifications(allItems);
       setUnreadCount(unreadItems.length);
+      onUnreadCountChange?.(unreadItems.length);
     } catch (err) {
       setError(err.message || "Something went wrong.");
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, onUnreadCountChange]);
 
   useEffect(() => {
     loadNotifications();
