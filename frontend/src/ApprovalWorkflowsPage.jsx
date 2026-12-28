@@ -153,10 +153,6 @@ function ApprovalWorkflowsPage({ token, currentUser }) {
     (item) => item.approval_status !== "IN_PROGRESS",
   );
 
-  const isApprover = currentUser?.roles?.some((role) =>
-    ["ADMIN", "HOD"].includes(role.role_code),
-  );
-
   function formatDate(value) {
     if (!value) return "—";
 
@@ -214,7 +210,7 @@ function ApprovalWorkflowsPage({ token, currentUser }) {
           </div>
         </div>
 
-        {isPending && isApprover && (
+        {isPending && instance.can_act === true && (
           <div className="approval-action-area">
             <label htmlFor={`comment-${instanceId}`}>Comments (optional)</label>
 
