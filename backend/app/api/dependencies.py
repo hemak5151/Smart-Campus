@@ -32,6 +32,8 @@ def get_current_user(
 
     try:
         user_id = int(payload["sub"])
+        if user_id <= 0:
+            raise ValueError
     except (ValueError, TypeError):
         raise unauthorized
 

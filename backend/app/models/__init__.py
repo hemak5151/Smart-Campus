@@ -43,7 +43,7 @@ __all__ = [
     "ApprovalStep",
     "ApprovalInstance",
     "ApprovalAction",
-    "BookingConflict,"
+    "BookingConflict",
     "RequestCategory",
     "AssignmentRule",
     "EscalationRule",

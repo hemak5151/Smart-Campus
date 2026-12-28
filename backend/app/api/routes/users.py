@@ -1,17 +1,20 @@
-from app.schemas.user import UserUpdateRequest
-from fastapi import HTTPException, status
-from app.models import Role, UserRole
-from app.schemas.user import UserCreateRequest
-from app.services.security import hash_password
-from fastapi import APIRouter, Depends, Query
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, joinedload
-from app.schemas.user import UserRoleAssignRequest
+
 from app.db.database import get_db
-from app.models import User, UserRole
+from app.models import Role, User, UserRole
 from app.api.permissions import require_permission
-from app.schemas.user import UserListItem, UserListResponse
-from app.schemas.user import UserDetailResponse
-from app.services.notifications import create_notification
+from app.schemas.user import (
+    UserCreateRequest,
+    UserUpdateRequest,
+    UserRoleAssignRequest,
+    UserListItem,
+    UserListResponse,
+    UserDetailResponse,
+)
+from app.services.security import hash_password
+
 router = APIRouter(
     prefix="/api/v1/users",
     tags=["User Management"]
@@ -67,6 +70,7 @@ def list_users(
         page_size=page_size,
         users=user_items,
     )
+
 
 @router.post("/", status_code=201)
 def create_user(
@@ -167,6 +171,7 @@ def create_user(
             detail="User creation failed."
         )
 
+
 @router.patch("/{user_id}")
 def update_user(
     user_id: int,
@@ -258,6 +263,7 @@ def update_user(
             detail="User update failed."
         )
 
+
 @router.patch("/{user_id}/status")
 def update_user_status(
     user_id: int,
@@ -281,6 +287,64 @@ def update_user_status(
             detail="You cannot change your own account status."
         )
 
+    target_admin_role = db.query(UserRole).join(
+        Role, Role.role_id == UserRole.role_id
+    ).filter(
+        UserRole.user_id == user_id,
+        Role.role_code == "ADMIN",
+        Role.is_active.is_(True)
+    ).first()
+
+    if target_admin_role:
+        current_user_admin = db.query(UserRole).join(
+            Role, Role.role_id == UserRole.role_id
+        ).filter(
+            UserRole.user_id == current_user.user_id,
+            Role.role_code == "ADMIN",
+            Role.is_active.is_(True)
+        ).first()
+
+        if not current_user_admin:
+            raise HTTPException(
+                status_code=403,
+                detail="Only an Administrator can change another Administrator's account status."
+            )
+
+        if (
+            account_status == "INACTIVE"
+            and user.account_status == "ACTIVE"
+        ):
+            # Shared lock prevents concurrent last-admin changes.
+            admin_role_lock = db.query(Role).filter(
+                Role.role_code == "ADMIN",
+                Role.is_active.is_(True)
+            ).with_for_update().first()
+
+            if admin_role_lock is None:
+                raise HTTPException(
+                    status_code=500,
+                    detail="Administrator role configuration is missing."
+                )
+
+            # Locking read checks the latest committed active admins.
+            active_admins = db.query(User).join(
+                UserRole, UserRole.user_id == User.user_id
+            ).join(
+                Role, Role.role_id == UserRole.role_id
+            ).filter(
+                User.account_status == "ACTIVE",
+                Role.role_code == "ADMIN",
+                Role.is_active.is_(True)
+            ).order_by(
+                User.user_id
+            ).with_for_update().all()
+
+            if len(active_admins) <= 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot deactivate the last active Administrator."
+                )
+
     user.account_status = account_status
 
     if account_status == "INACTIVE":
@@ -302,6 +366,7 @@ def update_user_status(
             status_code=500,
             detail="Account status update failed."
         )
+
 
 @router.post("/{user_id}/roles", status_code=201)
 def assign_role(
@@ -327,6 +392,21 @@ def assign_role(
             status_code=404,
             detail="Role not found or inactive."
         )
+
+    if role.role_code in ("ADMIN", "HOD"):
+        current_user_admin = db.query(UserRole).join(
+            Role, Role.role_id == UserRole.role_id
+        ).filter(
+            UserRole.user_id == current_user.user_id,
+            Role.role_code == "ADMIN",
+            Role.is_active.is_(True)
+        ).first()
+
+        if not current_user_admin:
+            raise HTTPException(
+                status_code=403,
+                detail="Only an Administrator can assign Administrator or HOD roles."
+            )
 
     existing_assignment = db.query(UserRole).filter(
         UserRole.user_id == user_id,
@@ -362,6 +442,7 @@ def assign_role(
             detail="Role assignment failed."
         )
 
+
 @router.delete("/{user_id}/roles/{role_id}")
 def remove_user_role(
     user_id: int,
@@ -394,6 +475,52 @@ def remove_user_role(
         Role.role_id == role_id
     ).first()
 
+    if role is not None and role.role_code in ("ADMIN", "HOD"):
+        current_user_admin = db.query(UserRole).join(
+            Role, Role.role_id == UserRole.role_id
+        ).filter(
+            UserRole.user_id == current_user.user_id,
+            Role.role_code == "ADMIN",
+            Role.is_active.is_(True)
+        ).first()
+
+        if not current_user_admin:
+            raise HTTPException(
+                status_code=403,
+                detail="Only an Administrator can remove Administrator or HOD roles."
+            )
+
+        if role.role_code == "ADMIN" and user.account_status == "ACTIVE":
+            # Same shared lock used by update_user_status.
+            admin_role_lock = db.query(Role).filter(
+                Role.role_code == "ADMIN",
+                Role.is_active.is_(True)
+            ).with_for_update().first()
+
+            if admin_role_lock is None:
+                raise HTTPException(
+                    status_code=500,
+                    detail="Administrator role configuration is missing."
+                )
+
+            active_admins = db.query(User).join(
+                UserRole, UserRole.user_id == User.user_id
+            ).join(
+                Role, Role.role_id == UserRole.role_id
+            ).filter(
+                User.account_status == "ACTIVE",
+                Role.role_code == "ADMIN",
+                Role.is_active.is_(True)
+            ).order_by(
+                User.user_id
+            ).with_for_update().all()
+
+            if len(active_admins) <= 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot remove the role of the last active Administrator."
+                )
+
     if (
         user_id == current_user.user_id
         and role is not None
@@ -421,6 +548,7 @@ def remove_user_role(
             status_code=500,
             detail="Role removal failed."
         )
+
 
 @router.get("/{user_id}", response_model=UserDetailResponse)
 def get_user_by_id(
