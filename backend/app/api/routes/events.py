@@ -1,8 +1,8 @@
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import get_current_user
-from app.api.permissions import require_permission
+from app.api.permissions import require_permission, require_staff_access
 from app.db.database import get_db
 from app.models import EventApproval, User
 from app.schemas.event import (
@@ -11,8 +11,11 @@ from app.schemas.event import (
     EventStatusUpdate,
 )
 from app.services.notifications import create_notification
-from app.services.approval_workflows import start_configured_approval, prevent_direct_approval_bypass
-from app.api.permissions import require_permission, require_staff_access
+from app.services.approval_workflows import (
+    start_configured_approval,
+    prevent_direct_approval_bypass,
+)
+
 router = APIRouter(
     prefix="/api/v1/events",
     tags=["Event and Activity Approvals"],
@@ -32,7 +35,7 @@ VALID_EVENT_TYPES = {
 @router.post("/", response_model=EventResponse, status_code=201)
 def create_event(
     data: EventCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("EVENT_CREATE")),
     db: Session = Depends(get_db),
 ):
     event_type = data.event_type.upper()
@@ -62,6 +65,7 @@ def create_event(
 
     db.add(event)
     db.flush()
+
     start_configured_approval(
         db=db,
         module_code="EVENT",
@@ -69,6 +73,7 @@ def create_event(
         subject_id=event.event_id,
         initiated_by=current_user.user_id,
     )
+
     db.commit()
     db.refresh(event)
 
@@ -77,7 +82,7 @@ def create_event(
 
 @router.get("/", response_model=list[EventResponse])
 def get_my_events(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("EVENT_VIEW")),
     db: Session = Depends(get_db),
 ):
     return (
@@ -90,7 +95,7 @@ def get_my_events(
 
 @router.get("/all", response_model=list[EventResponse])
 def get_all_events(
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("EVENT_VIEW")),
     db: Session = Depends(get_db),
 ):
     return (
@@ -104,7 +109,7 @@ def get_all_events(
 def update_event_status(
     event_id: int,
     data: EventStatusUpdate,
-    current_user: User = Depends(require_permission("USER_UPDATE")),
+    current_user: User = Depends(require_permission("EVENT_APPROVE")),
     db: Session = Depends(get_db),
 ):
     event = (
@@ -120,6 +125,7 @@ def update_event_status(
         )
 
     new_status = data.status.upper()
+
     if new_status in {"APPROVED", "REJECTED"}:
         prevent_direct_approval_bypass(
             db=db,
@@ -129,7 +135,6 @@ def update_event_status(
 
     allowed_transitions = {
         "PENDING": {"APPROVED", "REJECTED"},
-        "APPROVED": {"COMPLETED"},
     }
 
     if new_status not in allowed_transitions.get(event.status, set()):
@@ -144,20 +149,25 @@ def update_event_status(
     event.status = new_status
     event.remarks = data.remarks
     event.reviewed_by = current_user.user_id
-    
+
     create_notification(
-    	db=db,
-    	recipient_id=event.user_id,
-    	title="Event Approval Update",
-    	message=f"Your event '{event.event_name}' status is now 	{event.status.lower()}.",
-    	related_module="EVENT",
-    	related_record_id=event.event_id,
+        db=db,
+        recipient_id=event.user_id,
+        title="Event Approval Update",
+        message=(
+            f"Your event '{event.event_name}' status is now "
+            f"{event.status.lower()}."
+        ),
+        related_module="EVENT",
+        related_record_id=event.event_id,
     )
 
     db.commit()
     db.refresh(event)
 
     return event
+
+
 @router.get("/my-tasks", response_model=list[EventResponse])
 def get_my_event_tasks(
     current_user: User = Depends(require_staff_access()),
@@ -178,10 +188,14 @@ def update_my_event_task(
     current_user: User = Depends(require_staff_access()),
     db: Session = Depends(get_db),
 ):
-    event = db.query(EventApproval).filter(
-        EventApproval.event_id == event_id,
-        EventApproval.assigned_to == current_user.user_id,
-    ).first()
+    event = (
+        db.query(EventApproval)
+        .filter(
+            EventApproval.event_id == event_id,
+            EventApproval.assigned_to == current_user.user_id,
+        )
+        .first()
+    )
 
     if event is None:
         raise HTTPException(
@@ -211,4 +225,5 @@ def update_my_event_task(
 
     db.commit()
     db.refresh(event)
+
     return event

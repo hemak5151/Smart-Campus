@@ -11,6 +11,7 @@ function DepartmentsPage({ token }) {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [updatingId, setUpdatingId] = useState(null);
 
   const [form, setForm] = useState({
     department_name: "",
@@ -104,6 +105,9 @@ function DepartmentsPage({ token }) {
 
   async function handleSubmit(event) {
     event.preventDefault();
+
+    if (saving) return;
+
     setError("");
     setSuccess("");
     setSaving(true);
@@ -115,7 +119,7 @@ function DepartmentsPage({ token }) {
         description: form.description.trim() || null,
       };
 
-      if (editingId) {
+      if (editingId !== null) {
         await apiRequest(`/departments/${editingId}`, {
           method: "PATCH",
           body: JSON.stringify(payload),
@@ -139,6 +143,8 @@ function DepartmentsPage({ token }) {
   }
 
   async function toggleStatus(department) {
+    if (updatingId !== null) return;
+
     const action = department.is_active ? "deactivate" : "activate";
 
     if (
@@ -149,6 +155,7 @@ function DepartmentsPage({ token }) {
 
     setError("");
     setSuccess("");
+    setUpdatingId(department.department_id);
 
     try {
       await apiRequest(
@@ -160,6 +167,8 @@ function DepartmentsPage({ token }) {
       await loadDepartments();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setUpdatingId(null);
     }
   }
 
@@ -172,7 +181,11 @@ function DepartmentsPage({ token }) {
           <p>Manage campus departments and their availability.</p>
         </div>
 
-        <button className="department-primary-button" onClick={openCreateForm}>
+        <button
+          type="button"
+          className="department-primary-button"
+          onClick={openCreateForm}
+        >
           + Add Department
         </button>
       </div>
@@ -204,11 +217,14 @@ function DepartmentsPage({ token }) {
       {showForm && (
         <form className="department-form" onSubmit={handleSubmit}>
           <div className="department-form-heading">
-            <h2>{editingId ? "Edit Department" : "Create Department"}</h2>
+            <h2>
+              {editingId !== null ? "Edit Department" : "Create Department"}
+            </h2>
             <button
               type="button"
               className="department-close-button"
               onClick={resetForm}
+              disabled={saving}
             >
               ✕
             </button>
@@ -226,6 +242,7 @@ function DepartmentsPage({ token }) {
                 minLength={2}
                 maxLength={150}
                 required
+                disabled={saving}
               />
             </div>
 
@@ -239,6 +256,7 @@ function DepartmentsPage({ token }) {
                 placeholder="e.g. CSE"
                 maxLength={30}
                 required
+                disabled={saving}
               />
             </div>
 
@@ -251,6 +269,7 @@ function DepartmentsPage({ token }) {
                 onChange={handleChange}
                 placeholder="Enter department description"
                 rows={3}
+                disabled={saving}
               />
             </div>
           </div>
@@ -260,9 +279,11 @@ function DepartmentsPage({ token }) {
               type="button"
               className="department-secondary-button"
               onClick={resetForm}
+              disabled={saving}
             >
               Cancel
             </button>
+
             <button
               type="submit"
               className="department-primary-button"
@@ -270,7 +291,7 @@ function DepartmentsPage({ token }) {
             >
               {saving
                 ? "Saving..."
-                : editingId
+                : editingId !== null
                   ? "Save Changes"
                   : "Create Department"}
             </button>
@@ -284,12 +305,14 @@ function DepartmentsPage({ token }) {
             <h2>All Departments</h2>
             <p>Department records registered in Smart Campus.</p>
           </div>
+
           <button
+            type="button"
             className="department-refresh-button"
             onClick={loadDepartments}
             disabled={loading}
           >
-            ↻ Refresh
+            {loading ? "Refreshing..." : "↻ Refresh"}
           </button>
         </div>
 
@@ -317,15 +340,19 @@ function DepartmentsPage({ token }) {
                 {departments.map((department) => (
                   <tr key={department.department_id}>
                     <td>#{department.department_id}</td>
+
                     <td className="department-name-cell">
                       {department.department_name}
                     </td>
+
                     <td>
                       <span className="department-code">
                         {department.department_code}
                       </span>
                     </td>
+
                     <td>{department.description || "—"}</td>
+
                     <td>
                       <span
                         className={`department-status ${
@@ -335,15 +362,21 @@ function DepartmentsPage({ token }) {
                         {department.is_active ? "Active" : "Inactive"}
                       </span>
                     </td>
+
                     <td>
                       <div className="department-actions">
                         <button
+                          type="button"
                           className="department-edit-button"
                           onClick={() => openEditForm(department)}
+                          disabled={updatingId !== null || saving}
                         >
                           Edit
                         </button>
+
                         <button
+                          type="button"
+                          disabled={updatingId !== null || saving}
                           className={
                             department.is_active
                               ? "department-deactivate-button"
@@ -351,7 +384,11 @@ function DepartmentsPage({ token }) {
                           }
                           onClick={() => toggleStatus(department)}
                         >
-                          {department.is_active ? "Deactivate" : "Activate"}
+                          {updatingId === department.department_id
+                            ? "Updating..."
+                            : department.is_active
+                              ? "Deactivate"
+                              : "Activate"}
                         </button>
                       </div>
                     </td>

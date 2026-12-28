@@ -1,26 +1,28 @@
-
 import { useCallback, useEffect, useState } from "react";
 import "./EventsPage.css";
 
 const API_BASE = "http://127.0.0.1:8000/api/v1";
 
+const INITIAL_FORM = {
+  event_name: "",
+  event_type: "SEMINAR",
+  description: "",
+  venue: "",
+  start_datetime: "",
+  end_datetime: "",
+  expected_attendees: 1,
+};
+
 function EventsPage({ token, canReview }) {
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [updatingId, setUpdatingId] = useState(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [remarks, setRemarks] = useState({});
 
-  const [form, setForm] = useState({
-    event_name: "",
-    event_type: "ACADEMIC",
-    description: "",
-    venue: "",
-    start_datetime: "",
-    end_datetime: "",
-    expected_attendees: 1,
-  });
+  const [form, setForm] = useState(INITIAL_FORM);
 
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -33,11 +35,12 @@ function EventsPage({ token, canReview }) {
 
     try {
       const endpoint = canReview ? "/events/all" : "/events/";
+
       const response = await fetch(`${API_BASE}${endpoint}`, {
         headers,
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
         throw new Error(data.detail || "Unable to load events.");
@@ -64,13 +67,16 @@ function EventsPage({ token, canReview }) {
 
   const submitEvent = async (event) => {
     event.preventDefault();
+
+    if (submitting) return;
+
     setError("");
     setSuccess("");
 
-    if (
-      new Date(form.end_datetime) <= new Date(form.start_datetime)
-    ) {
-      setError("Event end date and time must be after the start date and time.");
+    if (new Date(form.end_datetime) <= new Date(form.start_datetime)) {
+      setError(
+        "Event end date and time must be after the start date and time.",
+      );
       return;
     }
 
@@ -88,23 +94,14 @@ function EventsPage({ token, canReview }) {
         }),
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
         throw new Error(data.detail || "Unable to submit event.");
       }
 
       setSuccess("Event submitted successfully.");
-      setForm({
-        event_name: "",
-        event_type: "ACADEMIC",
-        description: "",
-        venue: "",
-        start_datetime: "",
-        end_datetime: "",
-        expected_attendees: 1,
-      });
-
+      setForm(INITIAL_FORM);
       await loadEvents();
     } catch (err) {
       setError(err.message);
@@ -114,37 +111,50 @@ function EventsPage({ token, canReview }) {
   };
 
   const updateStatus = async (eventId, status) => {
+    if (updatingId !== null) return;
+
     setError("");
     setSuccess("");
+    setUpdatingId(eventId);
 
     try {
-      const response = await fetch(
-        `${API_BASE}/events/${eventId}/status`,
-        {
-          method: "PATCH",
-          headers,
-          body: JSON.stringify({
-            status,
-            remarks: remarks[eventId] || null,
-          }),
-        }
-      );
+      const response = await fetch(`${API_BASE}/events/${eventId}/status`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          status,
+          remarks: remarks[eventId]?.trim() || null,
+        }),
+      });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
         throw new Error(data.detail || "Unable to update event status.");
       }
 
       setSuccess(`Event ${status.toLowerCase()} successfully.`);
+
+      setRemarks((previous) => ({
+        ...previous,
+        [eventId]: "",
+      }));
+
       await loadEvents();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setUpdatingId(null);
     }
   };
 
-  const formatDate = (value) =>
-    value ? new Date(value).toLocaleString() : "—";
+  const formatDate = (value) => {
+    if (!value) return "—";
+
+    const date = new Date(value);
+
+    return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("en-IN");
+  };
 
   return (
     <div className="events-page">
@@ -154,8 +164,13 @@ function EventsPage({ token, canReview }) {
           <p>Submit events and track their approval status.</p>
         </div>
 
-        <button className="event-refresh" onClick={loadEvents}>
-          Refresh
+        <button
+          type="button"
+          className="event-refresh"
+          onClick={loadEvents}
+          disabled={loading}
+        >
+          {loading ? "Refreshing..." : "↻ Refresh"}
         </button>
       </div>
 
@@ -175,6 +190,7 @@ function EventsPage({ token, canReview }) {
                 onChange={handleChange}
                 placeholder="Enter event name"
                 required
+                disabled={submitting}
               />
             </label>
 
@@ -185,12 +201,14 @@ function EventsPage({ token, canReview }) {
                 value={form.event_type}
                 onChange={handleChange}
                 required
+                disabled={submitting}
               >
-                <option value="ACADEMIC">Academic</option>
-                <option value="CULTURAL">Cultural</option>
-                <option value="TECHNICAL">Technical</option>
-                <option value="SPORTS">Sports</option>
+                <option value="SEMINAR">Seminar</option>
                 <option value="WORKSHOP">Workshop</option>
+                <option value="CULTURAL">Cultural</option>
+                <option value="SPORTS">Sports</option>
+                <option value="TECHNICAL">Technical</option>
+                <option value="FEST">Fest</option>
                 <option value="OTHER">Other</option>
               </select>
             </label>
@@ -203,6 +221,7 @@ function EventsPage({ token, canReview }) {
                 onChange={handleChange}
                 placeholder="Enter event venue"
                 required
+                disabled={submitting}
               />
             </label>
 
@@ -215,6 +234,7 @@ function EventsPage({ token, canReview }) {
                 value={form.expected_attendees}
                 onChange={handleChange}
                 required
+                disabled={submitting}
               />
             </label>
 
@@ -226,6 +246,7 @@ function EventsPage({ token, canReview }) {
                 value={form.start_datetime}
                 onChange={handleChange}
                 required
+                disabled={submitting}
               />
             </label>
 
@@ -237,6 +258,7 @@ function EventsPage({ token, canReview }) {
                 value={form.end_datetime}
                 onChange={handleChange}
                 required
+                disabled={submitting}
               />
             </label>
 
@@ -249,6 +271,7 @@ function EventsPage({ token, canReview }) {
                 placeholder="Describe the event and its purpose"
                 rows="4"
                 required
+                disabled={submitting}
               />
             </label>
           </div>
@@ -291,26 +314,28 @@ function EventsPage({ token, canReview }) {
                 {events.map((item) => (
                   <tr key={item.event_id}>
                     {canReview && <td>#{item.user_id}</td>}
+
                     <td>{item.event_name}</td>
                     <td>{item.event_type}</td>
                     <td>{item.venue}</td>
                     <td>{item.expected_attendees}</td>
                     <td>{formatDate(item.start_datetime)}</td>
                     <td>{formatDate(item.end_datetime)}</td>
-                    <td>{item.description}</td>
+                    <td>{item.description || "—"}</td>
+
                     <td>
                       <span
                         className={`event-status ${String(
-                          item.status
+                          item.status || "",
                         ).toLowerCase()}`}
                       >
-                        {item.status}
+                        {item.status || "Unknown"}
                       </span>
                     </td>
 
                     {canReview && (
                       <td className="event-actions">
-                        {item.status === "PENDING" && (
+                        {item.status === "PENDING" ? (
                           <>
                             <textarea
                               rows="2"
@@ -322,19 +347,26 @@ function EventsPage({ token, canReview }) {
                                   [item.event_id]: event.target.value,
                                 }))
                               }
+                              disabled={updatingId !== null}
                             />
 
                             <button
+                              type="button"
                               className="event-approve"
+                              disabled={updatingId !== null}
                               onClick={() =>
                                 updateStatus(item.event_id, "APPROVED")
                               }
                             >
-                              Approve
+                              {updatingId === item.event_id
+                                ? "Updating..."
+                                : "Approve"}
                             </button>
 
                             <button
+                              type="button"
                               className="event-reject"
+                              disabled={updatingId !== null}
                               onClick={() =>
                                 updateStatus(item.event_id, "REJECTED")
                               }
@@ -342,20 +374,9 @@ function EventsPage({ token, canReview }) {
                               Reject
                             </button>
                           </>
-                        )}
-
-                        {item.status === "APPROVED" && (
-                          <button
-                            className="event-complete"
-                            onClick={() =>
-                              updateStatus(item.event_id, "COMPLETED")
-                            }
-                          >
-                            Mark Completed
-                          </button>
-                        )}
-
-                        {["REJECTED", "COMPLETED"].includes(item.status) && (
+                        ) : item.status === "APPROVED" ? (
+                          <span>Awaiting assigned staff completion</span>
+                        ) : (
                           <span>Action completed</span>
                         )}
                       </td>

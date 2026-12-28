@@ -8,6 +8,8 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
   const [bookings, setBookings] = useState([]);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [loading, setLoading] = useState(true);
+
   const [form, setForm] = useState({
     room_id: "",
     date: "",
@@ -27,6 +29,7 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
     });
 
     const data = await res.json();
+
     if (!res.ok) {
       throw new Error(
         typeof data.detail === "string"
@@ -34,19 +37,26 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
           : "Unable to complete the request.",
       );
     }
+
     return data;
   }
 
   async function load() {
+    setLoading(true);
+    setError("");
+
     try {
       const [roomData, bookingData] = await Promise.all([
         request("/rooms/"),
         request("/bookings/"),
       ]);
+
       setRooms(roomData);
       setBookings(bookingData);
     } catch (err) {
       setError(err.message);
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -82,6 +92,7 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
       });
 
       setMessage("Booking submitted successfully.");
+
       setForm({
         room_id: "",
         date: "",
@@ -89,6 +100,7 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
         end: "",
         purpose: "",
       });
+
       await load();
     } catch (err) {
       setError(err.message);
@@ -104,6 +116,7 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
         method: "PATCH",
         body: JSON.stringify({ status }),
       });
+
       setMessage(`Booking ${status.toLowerCase()} successfully.`);
       await load();
     } catch (err) {
@@ -113,6 +126,7 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
 
   function roomLabel(id) {
     const room = rooms.find((r) => r.room_id === id);
+
     return room
       ? `${room.room_number}${room.room_name ? ` - ${room.room_name}` : ""}`
       : `Room ${id}`;
@@ -136,11 +150,20 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
       <h1>Room & Lab Booking</h1>
       <p>Browse rooms and manage booking requests.</p>
 
+      <button type="button" onClick={load} disabled={loading}>
+        {loading ? "Refreshing..." : "Refresh"}
+      </button>
+
       {error && <div className="booking-error">{error}</div>}
       {message && <div className="booking-success">{message}</div>}
 
+      {loading && (
+        <div className="booking-loading">Loading rooms and bookings...</div>
+      )}
+
       <div className="booking-panel">
         <h2>Available Rooms</h2>
+
         <div className="booking-table-wrap">
           <table>
             <thead>
@@ -151,6 +174,7 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
                 <th>Capacity</th>
               </tr>
             </thead>
+
             <tbody>
               {availableRooms.map((r) => (
                 <tr key={r.room_id}>
@@ -162,12 +186,14 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
               ))}
             </tbody>
           </table>
-          {!availableRooms.length && <p>No available rooms.</p>}
+
+          {!loading && !availableRooms.length && <p>No available rooms.</p>}
         </div>
       </div>
 
       <div className="booking-panel">
         <h2>New Booking</h2>
+
         <form className="booking-form" onSubmit={submitBooking}>
           <label>
             Room
@@ -177,6 +203,7 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
               onChange={(e) => update("room_id", e.target.value)}
             >
               <option value="">Select room</option>
+
               {availableRooms.map((r) => (
                 <option key={r.room_id} value={r.room_id}>
                   {roomLabel(r.room_id)}
@@ -226,12 +253,15 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
             />
           </label>
 
-          <button type="submit">Submit Booking</button>
+          <button type="submit" disabled={loading}>
+            Submit Booking
+          </button>
         </form>
       </div>
 
       <div className="booking-panel">
         <h2>{canReview ? "Booking Requests" : "My Bookings"}</h2>
+
         <div className="booking-table-wrap">
           <table>
             <thead>
@@ -244,15 +274,19 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
                 {canReview && <th>Actions</th>}
               </tr>
             </thead>
+
             <tbody>
               {visibleBookings.map((b) => (
                 <tr key={b.booking_id}>
                   <td>{roomLabel(b.room_id)}</td>
                   <td>{b.booking_date.slice(0, 10)}</td>
+
                   <td>
                     {timeLabel(b.start_time)} – {timeLabel(b.end_time)}
                   </td>
+
                   <td>{b.purpose}</td>
+
                   <td>
                     <span
                       className={`booking-status ${b.status.toLowerCase()}`}
@@ -260,19 +294,23 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
                       {b.status}
                     </span>
                   </td>
+
                   {canReview && (
                     <td>
                       {b.status === "PENDING" && (
                         <div className="booking-actions">
                           <button
+                            disabled={loading}
                             onClick={() =>
                               changeStatus(b.booking_id, "APPROVED")
                             }
                           >
                             Approve
                           </button>
+
                           <button
                             className="booking-reject"
+                            disabled={loading}
                             onClick={() =>
                               changeStatus(b.booking_id, "REJECTED")
                             }
@@ -287,7 +325,8 @@ export default function BookingsPage({ token, currentUserId, canReview }) {
               ))}
             </tbody>
           </table>
-          {!visibleBookings.length && <p>No bookings found.</p>}
+
+          {!loading && !visibleBookings.length && <p>No bookings found.</p>}
         </div>
       </div>
     </section>

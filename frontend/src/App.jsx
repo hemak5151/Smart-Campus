@@ -57,7 +57,6 @@ const navigation = {
     ["Requisitions", "ShoppingCart"],
     ["My Tasks", "ClipboardList"],
     ["Notifications", "Bell"],
-    ["Events", "Calendar"],
   ],
 };
 
@@ -248,8 +247,7 @@ function App() {
 
         const tasks = taskGroups.flat();
 
-        const completedStatuses = ["RESOLVED", "COMPLETED"];
-
+        const completedStatuses = ["RESOLVED", "CLOSED", "COMPLETED"];
         const counts = {
           total: tasks.length,
           inProgress: tasks.filter((task) => task.status === "IN_PROGRESS")
@@ -618,15 +616,14 @@ function App() {
                   ),
               )}
             />
-          ) : ["Events", "Event Approvals"].includes(activePage) ? (
+          ) : ["Events", "Event Approvals"].includes(activePage) &&
+            roleCodes.some((code) =>
+              ["ADMIN", "HOD", "FACULTY"].includes(code),
+            ) ? (
             <EventsPage
               token={localStorage.getItem(TOKEN_KEY)}
-              canReview={user.roles?.some(
-                (role) =>
-                  ["ADMIN", "HOD"].includes(role.role_code) ||
-                  ["Administrator", "Head of Department"].includes(
-                    role.role_name,
-                  ),
+              canReview={roleCodes.some((code) =>
+                ["ADMIN", "HOD"].includes(code),
               )}
             />
           ) : activePage === "Approval Workflows" ? (

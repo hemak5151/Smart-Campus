@@ -1,8 +1,9 @@
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
-from app.api.permissions import require_permission
+from app.api.permissions import require_permission, require_staff_access
 from app.db.database import get_db
 from app.models import ResourceRequisition, User
 from app.schemas.requisition import (
@@ -11,8 +12,11 @@ from app.schemas.requisition import (
     RequisitionStatusUpdate,
 )
 from app.services.notifications import create_notification
-from app.services.approval_workflows import start_configured_approval, prevent_direct_approval_bypass
-from app.api.permissions import require_permission, require_staff_access
+from app.services.approval_workflows import (
+    start_configured_approval,
+    prevent_direct_approval_bypass,
+)
+
 router = APIRouter(
     prefix="/api/v1/requisitions",
     tags=["Purchase and Resource Requisitions"],
@@ -53,6 +57,7 @@ def create_requisition(
 
     db.add(requisition)
     db.flush()
+
     start_configured_approval(
         db=db,
         module_code="REQUISITION",
@@ -60,6 +65,7 @@ def create_requisition(
         subject_id=requisition.requisition_id,
         initiated_by=current_user.user_id,
     )
+
     db.commit()
     db.refresh(requisition)
 
@@ -81,7 +87,7 @@ def get_my_requisitions(
 
 @router.get("/all", response_model=list[RequisitionResponse])
 def get_all_requisitions(
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("PURCHASE_VIEW")),
     db: Session = Depends(get_db),
 ):
     return (
@@ -91,11 +97,16 @@ def get_all_requisitions(
     )
 
 
-@router.patch("/{requisition_id}/status", response_model=RequisitionResponse)
+@router.patch(
+    "/{requisition_id}/status",
+    response_model=RequisitionResponse,
+)
 def update_requisition_status(
     requisition_id: int,
     data: RequisitionStatusUpdate,
-    current_user: User = Depends(require_permission("USER_UPDATE")),
+    current_user: User = Depends(
+        require_permission("PURCHASE_APPROVE")
+    ),
     db: Session = Depends(get_db),
 ):
     requisition = db.query(ResourceRequisition).filter(
@@ -109,6 +120,7 @@ def update_requisition_status(
         )
 
     new_status = data.status.upper()
+
     if new_status in {"APPROVED", "REJECTED"}:
         prevent_direct_approval_bypass(
             db=db,
@@ -118,10 +130,11 @@ def update_requisition_status(
 
     allowed_transitions = {
         "PENDING": {"APPROVED", "REJECTED"},
-        "APPROVED": {"COMPLETED"},
     }
 
-    if new_status not in allowed_transitions.get(requisition.status, set()):
+    if new_status not in allowed_transitions.get(
+        requisition.status, set()
+    ):
         raise HTTPException(
             status_code=400,
             detail=(
@@ -133,18 +146,27 @@ def update_requisition_status(
     requisition.status = new_status
     requisition.remarks = data.remarks
     requisition.reviewed_by = current_user.user_id
+
     create_notification(
-    	db=db,
-    	recipient_id=requisition.user_id,
-    	title="Resource Requisition Update",
-    	message=f"Your requisition '{requisition.item_name}' status is now 	{requisition.status.lower()}.",
-    	related_module="REQUISITION",
-    	related_record_id=requisition.requisition_id,
+        db=db,
+        recipient_id=requisition.user_id,
+        title="Resource Requisition Update",
+        message=(
+            f"Your requisition '{requisition.item_name}' status is now "
+            f"{new_status.lower()}."
+        ),
+        related_module="REQUISITION",
+        related_record_id=requisition.requisition_id,
     )
+
     db.commit()
     db.refresh(requisition)
 
     return requisition
+
+
+# -------------------- MY TASKS APIs --------------------
+
 @router.get("/my-tasks", response_model=list[RequisitionResponse])
 def get_my_requisition_tasks(
     current_user: User = Depends(require_staff_access()),
@@ -160,8 +182,10 @@ def get_my_requisition_tasks(
     )
 
 
-@router.patch("/my-tasks/{requisition_id}/status",
-              response_model=RequisitionResponse)
+@router.patch(
+    "/my-tasks/{requisition_id}/status",
+    response_model=RequisitionResponse,
+)
 def update_my_requisition_task(
     requisition_id: int,
     data: RequisitionStatusUpdate,
@@ -174,11 +198,14 @@ def update_my_requisition_task(
     ).first()
 
     if requisition is None:
-        raise HTTPException(status_code=404, detail="Assigned task not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="Assigned task not found.",
+        )
 
     new_status = data.status.upper()
 
-    if new_status not in {"COMPLETED"} or requisition.status != "APPROVED":
+    if requisition.status != "APPROVED" or new_status != "COMPLETED":
         raise HTTPException(
             status_code=400,
             detail="Only approved requisitions can be marked completed.",
@@ -191,11 +218,15 @@ def update_my_requisition_task(
         db=db,
         recipient_id=requisition.user_id,
         title="Requisition Update",
-        message=f"Your requisition '{requisition.item_name}' has been completed.",
+        message=(
+            f"Your requisition '{requisition.item_name}' "
+            f"has been completed."
+        ),
         related_module="REQUISITION",
         related_record_id=requisition.requisition_id,
     )
 
     db.commit()
     db.refresh(requisition)
+
     return requisition

@@ -1,3 +1,4 @@
+
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
@@ -58,6 +59,7 @@ def notify_step_approvers(
             related_record_id=instance_id,
         )
 
+
 def start_configured_approval(
     db: Session,
     module_code: str,
@@ -86,8 +88,26 @@ def start_configured_approval(
             ),
         )
 
-    workflow = workflows[0]
+    # Lock the workflow row so concurrent submissions using this
+    # workflow are serialized until the surrounding transaction commits.
+    workflow = (
+        db.query(ApprovalWorkflow)
+        .filter(
+            ApprovalWorkflow.workflow_id == workflows[0].workflow_id,
+            ApprovalWorkflow.is_active.is_(True),
+        )
+        .with_for_update()
+        .first()
+    )
 
+    if not workflow:
+        raise HTTPException(
+            status_code=409,
+            detail="The configured approval workflow is no longer active.",
+        )
+
+    # Use a locking read to see the latest committed state after
+    # acquiring the workflow lock.
     existing_instance = (
         db.query(ApprovalInstance)
         .filter(
@@ -95,6 +115,7 @@ def start_configured_approval(
             ApprovalInstance.subject_id == subject_id,
             ApprovalInstance.approval_status == "IN_PROGRESS",
         )
+        .with_for_update()
         .first()
     )
 

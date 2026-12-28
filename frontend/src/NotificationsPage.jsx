@@ -9,6 +9,7 @@ function NotificationsPage({ token, onUnreadCountChange }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("ALL");
+  const [markingId, setMarkingId] = useState(null);
 
   const headers = {
     Authorization: `Bearer ${token}`,
@@ -25,12 +26,16 @@ function NotificationsPage({ token, onUnreadCountChange }) {
         fetch(`${API_BASE}/notifications/unread`, { headers }),
       ]);
 
-      if (!allResponse.ok || !unreadResponse.ok) {
-        throw new Error("Unable to load notifications.");
-      }
+      const allData = await allResponse.json().catch(() => ({}));
+      const unreadData = await unreadResponse.json().catch(() => ({}));
 
-      const allData = await allResponse.json();
-      const unreadData = await unreadResponse.json();
+      if (!allResponse.ok || !unreadResponse.ok) {
+        throw new Error(
+          allData.detail ||
+            unreadData.detail ||
+            "Unable to load notifications.",
+        );
+      }
 
       const allItems = Array.isArray(allData)
         ? allData
@@ -55,6 +60,11 @@ function NotificationsPage({ token, onUnreadCountChange }) {
   }, [loadNotifications]);
 
   const markAsRead = async (notificationId) => {
+    if (markingId !== null) return;
+
+    setError("");
+    setMarkingId(notificationId);
+
     try {
       const response = await fetch(
         `${API_BASE}/notifications/${notificationId}/read`,
@@ -64,24 +74,25 @@ function NotificationsPage({ token, onUnreadCountChange }) {
         },
       );
 
+      const data = await response.json().catch(() => ({}));
+
       if (!response.ok) {
-        throw new Error("Unable to mark notification as read.");
+        throw new Error(data.detail || "Unable to mark notification as read.");
       }
 
       await loadNotifications();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setMarkingId(null);
     }
   };
 
   const filteredNotifications = notifications.filter((notification) => {
-    if (filter === "UNREAD") {
-      return notification.delivery_status !== "READ";
-    }
+    const isRead = notification.delivery_status === "READ";
 
-    if (filter === "READ") {
-      return notification.delivery_status === "READ";
-    }
+    if (filter === "UNREAD") return !isRead;
+    if (filter === "READ") return isRead;
 
     return true;
   });
@@ -89,7 +100,13 @@ function NotificationsPage({ token, onUnreadCountChange }) {
   const formatDate = (date) => {
     if (!date) return "Date unavailable";
 
-    return new Date(date).toLocaleString("en-IN", {
+    const parsedDate = new Date(date);
+
+    if (Number.isNaN(parsedDate.getTime())) {
+      return "Date unavailable";
+    }
+
+    return parsedDate.toLocaleString("en-IN", {
       dateStyle: "medium",
       timeStyle: "short",
     });
@@ -104,11 +121,12 @@ function NotificationsPage({ token, onUnreadCountChange }) {
         </div>
 
         <button
+          type="button"
           className="notification-refresh"
           onClick={loadNotifications}
           disabled={loading}
         >
-          Refresh
+          {loading ? "Refreshing..." : "↻ Refresh"}
         </button>
       </div>
 
@@ -125,7 +143,7 @@ function NotificationsPage({ token, onUnreadCountChange }) {
 
         <div className="notification-stat">
           <span>Read Notifications</span>
-          <strong>{notifications.length - unreadCount}</strong>
+          <strong>{Math.max(0, notifications.length - unreadCount)}</strong>
         </div>
       </div>
 
@@ -133,6 +151,7 @@ function NotificationsPage({ token, onUnreadCountChange }) {
         <div className="notification-filters">
           {["ALL", "UNREAD", "READ"].map((option) => (
             <button
+              type="button"
               key={option}
               className={filter === option ? "active" : ""}
               onClick={() => setFilter(option)}
@@ -171,8 +190,11 @@ function NotificationsPage({ token, onUnreadCountChange }) {
                 <div className="notification-content">
                   <div className="notification-card-header">
                     <h3>{notification.notification_title}</h3>
+
                     <span
-                      className={`notification-status ${isRead ? "read" : "unread"}`}
+                      className={`notification-status ${
+                        isRead ? "read" : "unread"
+                      }`}
                     >
                       {isRead ? "Read" : "Unread"}
                     </span>
@@ -191,10 +213,14 @@ function NotificationsPage({ token, onUnreadCountChange }) {
 
                 {!isRead && (
                   <button
+                    type="button"
                     className="mark-read-button"
                     onClick={() => markAsRead(notification.notification_id)}
+                    disabled={markingId !== null}
                   >
-                    Mark as read
+                    {markingId === notification.notification_id
+                      ? "Marking..."
+                      : "Mark as read"}
                   </button>
                 )}
               </div>

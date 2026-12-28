@@ -9,6 +9,7 @@ function RequisitionsPage({ token, canReview }) {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [updatingId, setUpdatingId] = useState(null);
 
   const [form, setForm] = useState({
     category: "EQUIPMENT",
@@ -31,11 +32,13 @@ function RequisitionsPage({ token, canReview }) {
 
     try {
       const endpoint = canReview ? "/requisitions/all" : "/requisitions/";
+
       const response = await fetch(`${API_BASE}${endpoint}`, {
         headers,
       });
 
       const data = await response.json();
+
       if (!response.ok) {
         throw new Error(data.detail || "Unable to load requisitions.");
       }
@@ -53,7 +56,10 @@ function RequisitionsPage({ token, canReview }) {
   }, [loadRequisitions]);
 
   const handleChange = (event) => {
-    setForm({ ...form, [event.target.name]: event.target.value });
+    setForm({
+      ...form,
+      [event.target.name]: event.target.value,
+    });
   };
 
   const submitRequisition = async (event) => {
@@ -76,11 +82,13 @@ function RequisitionsPage({ token, canReview }) {
       });
 
       const data = await response.json();
+
       if (!response.ok) {
         throw new Error(data.detail || "Unable to submit requisition.");
       }
 
       setSuccess("Requisition submitted successfully.");
+
       setForm({
         category: "EQUIPMENT",
         item_name: "",
@@ -88,6 +96,7 @@ function RequisitionsPage({ token, canReview }) {
         estimated_cost: "",
         justification: "",
       });
+
       await loadRequisitions();
     } catch (err) {
       setError(err.message);
@@ -97,36 +106,45 @@ function RequisitionsPage({ token, canReview }) {
   };
 
   const updateStatus = async (id, status) => {
+    if (updatingId !== null) return;
+
     setError("");
     setSuccess("");
+    setUpdatingId(id);
 
     try {
-      const response = await fetch(
-        `${API_BASE}/requisitions/${id}/status`,
-        {
-          method: "PATCH",
-          headers,
-          body: JSON.stringify({
-            status,
-            remarks: remarks[id] || null,
-          }),
-        }
-      );
+      const response = await fetch(`${API_BASE}/requisitions/${id}/status`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({
+          status,
+          remarks: remarks[id] || null,
+        }),
+      });
 
       const data = await response.json();
+
       if (!response.ok) {
         throw new Error(data.detail || "Unable to update requisition.");
       }
 
       setSuccess(`Requisition ${status.toLowerCase()} successfully.`);
+
       await loadRequisitions();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setUpdatingId(null);
     }
   };
 
-  const formatDate = (value) =>
-    value ? new Date(value).toLocaleString() : "—";
+  const formatDate = (value) => {
+    if (!value) return "—";
+
+    const date = new Date(value);
+
+    return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("en-IN");
+  };
 
   return (
     <div className="requisitions-page">
@@ -135,12 +153,19 @@ function RequisitionsPage({ token, canReview }) {
           <h2>Purchase & Resource Requisitions</h2>
           <p>Submit and track institutional resource requirements.</p>
         </div>
-        <button className="refresh-button" onClick={loadRequisitions}>
-          Refresh
+
+        <button
+          type="button"
+          className="refresh-button"
+          onClick={loadRequisitions}
+          disabled={loading}
+        >
+          {loading ? "Refreshing..." : "↻ Refresh"}
         </button>
       </div>
 
       {error && <div className="requisition-alert error">{error}</div>}
+
       {success && <div className="requisition-alert success">{success}</div>}
 
       {!canReview && (
@@ -223,6 +248,7 @@ function RequisitionsPage({ token, canReview }) {
       <section className="requisition-list">
         <div className="requisition-list-heading">
           <h3>{canReview ? "All Requisitions" : "My Requisitions"}</h3>
+
           <span>{requisitions.length} records</span>
         </div>
 
@@ -246,28 +272,34 @@ function RequisitionsPage({ token, canReview }) {
                   {canReview && <th>Review Action</th>}
                 </tr>
               </thead>
+
               <tbody>
                 {requisitions.map((item) => (
                   <tr key={item.requisition_id}>
                     {canReview && <td>#{item.user_id}</td>}
+
                     <td>{item.item_name}</td>
                     <td>{item.category}</td>
                     <td>{item.quantity}</td>
+
                     <td>
                       {item.estimated_cost == null
                         ? "—"
-                        : Number(item.estimated_cost).toLocaleString()}
+                        : Number(item.estimated_cost).toLocaleString("en-IN")}
                     </td>
+
                     <td>{item.justification}</td>
+
                     <td>
                       <span
                         className={`requisition-status ${String(
-                          item.status
+                          item.status,
                         ).toLowerCase()}`}
                       >
                         {item.status}
                       </span>
                     </td>
+
                     <td>{formatDate(item.created_at)}</td>
 
                     {canReview && (
@@ -278,6 +310,7 @@ function RequisitionsPage({ token, canReview }) {
                               rows="2"
                               placeholder="Remarks (optional)"
                               value={remarks[item.requisition_id] || ""}
+                              disabled={updatingId !== null}
                               onChange={(event) =>
                                 setRemarks({
                                   ...remarks,
@@ -285,16 +318,24 @@ function RequisitionsPage({ token, canReview }) {
                                 })
                               }
                             />
+
                             <button
+                              type="button"
                               className="approve-button"
+                              disabled={updatingId !== null}
                               onClick={() =>
                                 updateStatus(item.requisition_id, "APPROVED")
                               }
                             >
-                              Approve
+                              {updatingId === item.requisition_id
+                                ? "Updating..."
+                                : "Approve"}
                             </button>
+
                             <button
+                              type="button"
                               className="reject-button"
+                              disabled={updatingId !== null}
                               onClick={() =>
                                 updateStatus(item.requisition_id, "REJECTED")
                               }
@@ -305,14 +346,7 @@ function RequisitionsPage({ token, canReview }) {
                         )}
 
                         {item.status === "APPROVED" && (
-                          <button
-                            className="complete-button"
-                            onClick={() =>
-                              updateStatus(item.requisition_id, "COMPLETED")
-                            }
-                          >
-                            Mark Completed
-                          </button>
+                          <span>Awaiting assigned staff completion</span>
                         )}
 
                         {["REJECTED", "COMPLETED"].includes(item.status) && (
@@ -332,4 +366,3 @@ function RequisitionsPage({ token, canReview }) {
 }
 
 export default RequisitionsPage;
-

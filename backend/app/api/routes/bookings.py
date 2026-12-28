@@ -6,7 +6,15 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Building, Room, RoomBooking, BookingConflict, User, Role, UserRole
+from app.models import (
+    Building,
+    Room,
+    RoomBooking,
+    BookingConflict,
+    User,
+    Role,
+    UserRole,
+)
 from app.api.permissions import require_permission
 from app.db.database import get_db
 
@@ -92,9 +100,10 @@ def create_room(
 @router.get("/rooms/", response_model=list[RoomResponse])
 def get_rooms(
     db: Session = Depends(get_db),
-    current_user=Depends(require_permission("BOOKING_VIEW"))
+    current_user: User = Depends(require_permission("BOOKING_VIEW")),
 ):
     return db.query(Room).order_by(Room.room_id).all()
+
 
 # -------------------- BOOKING APIs --------------------
 
@@ -123,9 +132,15 @@ def create_booking(
             detail="Booking date, start time, and end time must refer to the same date.",
         )
 
-    room = db.query(Room).filter(
-        Room.room_id == data.room_id
-    ).first()
+    # Lock the room row before checking existing bookings.
+    # Concurrent booking requests for this room must wait until
+    # the current transaction completes.
+    room = (
+        db.query(Room)
+        .filter(Room.room_id == data.room_id)
+        .with_for_update()
+        .first()
+    )
 
     if not room:
         raise HTTPException(
@@ -143,8 +158,7 @@ def create_booking(
             detail="This room is currently unavailable.",
         )
 
-    # Use the authenticated user instead of trusting the client-supplied user_id.
-    
+    # Always use the authenticated user instead of client-supplied user_id.
     user_id = current_user.user_id
 
     conflict = db.query(RoomBooking).filter(
@@ -176,7 +190,10 @@ def create_booking(
 
         raise HTTPException(
             status_code=409,
-            detail="This room is already booked during the requested time. Conflict recorded.",
+            detail=(
+                "This room is already booked during the requested time. "
+                "Conflict recorded."
+            ),
         )
 
     booking = RoomBooking(
@@ -246,6 +263,8 @@ def get_bookings(
     return query.order_by(
         RoomBooking.booking_id.desc()
     ).all()
+
+
 @router.patch(
     "/bookings/{booking_id}/status",
     response_model=BookingResponse,
@@ -253,20 +272,11 @@ def get_bookings(
 def update_booking_status(
     booking_id: int,
     data: BookingStatusUpdate,
-    current_user: User = Depends(require_permission("BOOKING_VIEW")),
+    current_user: User = Depends(
+        require_permission("BOOKING_APPROVE")
+    ),
     db: Session = Depends(get_db),
 ):
-    role_codes = {
-        user_role.role.role_code
-        for user_role in current_user.user_roles
-        if user_role.role and user_role.role.is_active
-    }
-
-    if not role_codes.intersection({"ADMIN", "HOD"}):
-        raise HTTPException(
-            status_code=403,
-            detail="Only Admin and HOD can approve or reject bookings.",
-        )
     new_status = data.status.upper()
 
     if new_status not in ["APPROVED", "REJECTED"]:
@@ -275,9 +285,42 @@ def update_booking_status(
             detail="Status must be APPROVED or REJECTED.",
         )
 
-    booking = db.query(RoomBooking).filter(
+    # Read the room ID first so that the room can be locked before
+    # locking or updating the booking itself.
+    initial_booking = db.query(RoomBooking).filter(
         RoomBooking.booking_id == booking_id
     ).first()
+
+    if not initial_booking:
+        raise HTTPException(
+            status_code=404,
+            detail="Booking not found.",
+        )
+
+    room_id = initial_booking.room_id
+
+    # Use the same room-first locking order as create_booking.
+    room = (
+        db.query(Room)
+        .filter(Room.room_id == room_id)
+        .with_for_update()
+        .first()
+    )
+
+    if not room:
+        raise HTTPException(
+            status_code=404,
+            detail="The room associated with this booking was not found.",
+        )
+
+    # Reload and lock the booking after acquiring the room lock.
+    # This ensures a concurrent approval cannot update stale status.
+    booking = (
+        db.query(RoomBooking)
+        .filter(RoomBooking.booking_id == booking_id)
+        .with_for_update()
+        .first()
+    )
 
     if not booking:
         raise HTTPException(
@@ -320,7 +363,10 @@ def update_booking_status(
 
             raise HTTPException(
                 status_code=409,
-                detail="Cannot approve: another booking conflicts with this time slot. Conflict recorded.",
+                detail=(
+                    "Cannot approve: another booking conflicts with this "
+                    "time slot. Conflict recorded."
+                ),
             )
 
     booking.status = new_status
@@ -364,7 +410,9 @@ def get_booking_conflicts(
 def update_booking_conflict_resolution(
     conflict_id: int,
     data: BookingConflictResolutionUpdate,
-    current_user: User = Depends(require_permission("USER_UPDATE")),
+    current_user: User = Depends(
+        require_permission("BOOKING_APPROVE")
+    ),
     db: Session = Depends(get_db),
 ):
     conflict = db.query(BookingConflict).filter(

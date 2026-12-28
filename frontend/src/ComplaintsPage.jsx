@@ -129,16 +129,16 @@ function ComplaintsPage({ token, canReview = false }) {
   }
 
   async function assignComplaint(complaintId) {
-    const assignedTo = Number(assignments[complaintId]);
+    const staffId = assignments[complaintId];
 
-    if (!assignedTo) {
+    if (!staffId) {
       setError("Please select a staff member.");
       return;
     }
 
-    setAssigning(complaintId);
     setError("");
     setSuccess("");
+    setAssigning(complaintId);
 
     try {
       const response = await fetch(
@@ -146,7 +146,9 @@ function ComplaintsPage({ token, canReview = false }) {
         {
           method: "PATCH",
           headers,
-          body: JSON.stringify({ assigned_to: assignedTo }),
+          body: JSON.stringify({
+            assigned_to: Number(staffId),
+          }),
         },
       );
 
@@ -156,16 +158,23 @@ function ComplaintsPage({ token, canReview = false }) {
         throw new Error(data.detail || "Unable to assign complaint.");
       }
 
-      setSuccess("Complaint assigned successfully.");
+      // Update the complaint immediately so assignment controls disappear.
+      setComplaints((previous) =>
+        previous.map((complaint) =>
+          complaint.complaint_id === complaintId
+            ? { ...complaint, assigned_to: Number(staffId) }
+            : complaint,
+        ),
+      );
 
       setAssignments((previous) => ({
         ...previous,
         [complaintId]: "",
       }));
 
-      await loadComplaints();
+      setSuccess("Complaint assigned successfully.");
     } catch (err) {
-      setError(err.message);
+      setError(err.message || "Unable to assign complaint.");
     } finally {
       setAssigning(null);
     }

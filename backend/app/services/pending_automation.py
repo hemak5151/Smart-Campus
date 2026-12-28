@@ -1,4 +1,4 @@
-﻿
+
 import logging
 from datetime import datetime, timedelta
 
@@ -804,12 +804,11 @@ def process_escalation_rules(db: Session, now: datetime):
 # SCHEDULER
 # ---------------------------------------------------------
 
-def check_pending_requests():
 
+def check_pending_requests():
     db = SessionLocal()
 
     try:
-
         now = datetime.now()
 
         process_assignment_rules(db)
@@ -818,17 +817,11 @@ def check_pending_requests():
 
         db.commit()
 
-        logger.info(
-            "Pending request automation completed."
-        )
+        logger.info("Pending request automation completed.")
 
     except Exception:
-
         db.rollback()
-
-        logger.exception(
-            "Pending request automation failed."
-        )
+        logger.exception("Pending request automation failed.")
 
     finally:
         db.close()
@@ -837,7 +830,6 @@ def check_pending_requests():
 def start_pending_scheduler():
 
     if not scheduler.running:
-
         scheduler.add_job(
             check_pending_requests,
             trigger="interval",
@@ -849,19 +841,13 @@ def start_pending_scheduler():
 
         scheduler.start()
 
-        logger.info(
-            "Pending request scheduler started."
-        )
+        logger.info("Pending request scheduler started.")
+
 
 
 def stop_pending_scheduler():
 
     if scheduler.running:
+        scheduler.shutdown(wait=False)
 
-        scheduler.shutdown(
-            wait=False
-        )
-
-        logger.info(
-            "Pending request scheduler stopped."
-        )
+        logger.info("Pending request scheduler stopped.")

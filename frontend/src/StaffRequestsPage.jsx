@@ -18,7 +18,6 @@ export default function StaffRequestsPage({ token, canReview }) {
     subject: "",
     description: "",
   });
-  const [remarks, setRemarks] = useState({});
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(false);
@@ -98,32 +97,6 @@ export default function StaffRequestsPage({ token, canReview }) {
     }
   }
 
-  async function updateStatus(requestId, status) {
-    setError("");
-    setMessage("");
-
-    try {
-      await apiRequest(`/requests/${requestId}/status`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          status,
-          remarks: remarks[requestId]?.trim() || null,
-        }),
-      });
-
-      setMessage(`Request ${status.toLowerCase()} successfully.`);
-
-      setRemarks((previous) => ({
-        ...previous,
-        [requestId]: "",
-      }));
-
-      await loadRequests();
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
   function formatDate(value) {
     return value ? new Date(value).toLocaleString() : "—";
   }
@@ -143,8 +116,8 @@ export default function StaffRequestsPage({ token, canReview }) {
           </p>
         </div>
 
-        <button type="button" onClick={loadRequests}>
-          Refresh
+        <button type="button" onClick={loadRequests} disabled={loading}>
+          {loading ? "Refreshing..." : "Refresh"}
         </button>
       </div>
 
@@ -195,7 +168,9 @@ export default function StaffRequestsPage({ token, canReview }) {
               />
             </label>
 
-            <button type="submit">Submit Request</button>
+            <button type="submit" disabled={loading}>
+              Submit Request
+            </button>
           </form>
         </div>
       )}
@@ -245,51 +220,8 @@ export default function StaffRequestsPage({ token, canReview }) {
 
                     {canReview && (
                       <td>
-                        {["PENDING", "APPROVED"].includes(request.status) && (
-                          <div className="staff-review-actions">
-                            <input
-                              type="text"
-                              placeholder="Remarks (optional)"
-                              value={remarks[request.request_id] || ""}
-                              onChange={(e) =>
-                                setRemarks((previous) => ({
-                                  ...previous,
-                                  [request.request_id]: e.target.value,
-                                }))
-                              }
-                            />
-
-                            {request.status === "PENDING" && (
-                              <>
-                                <button
-                                  onClick={() =>
-                                    updateStatus(request.request_id, "APPROVED")
-                                  }
-                                >
-                                  Approve
-                                </button>
-
-                                <button
-                                  className="staff-reject-button"
-                                  onClick={() =>
-                                    updateStatus(request.request_id, "REJECTED")
-                                  }
-                                >
-                                  Reject
-                                </button>
-                              </>
-                            )}
-
-                            {request.status === "APPROVED" && (
-                              <button
-                                onClick={() =>
-                                  updateStatus(request.request_id, "COMPLETED")
-                                }
-                              >
-                                Complete
-                              </button>
-                            )}
-                          </div>
+                        {request.status === "PENDING" && (
+                          <span>Review in Approval Workflows</span>
                         )}
                       </td>
                     )}

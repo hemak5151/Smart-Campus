@@ -1,4 +1,5 @@
-﻿import csv
+﻿
+import csv
 import io
 
 from datetime import date, datetime, timedelta
@@ -87,7 +88,7 @@ def generate_room_utilization(db: Session, start_date: date, end_date: date):
 def get_room_utilization(
     start_date: date,
     end_date: date,
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("REPORT_VIEW")),
     db: Session = Depends(get_db),
 ):
     report = generate_room_utilization(db, start_date, end_date)
@@ -111,7 +112,7 @@ def get_room_utilization(
 def export_room_utilization(
     start_date: date,
     end_date: date,
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("REPORT_EXPORT")),
     db: Session = Depends(get_db),
 ):
     report = generate_room_utilization(db, start_date, end_date)
@@ -145,6 +146,7 @@ def export_room_utilization(
             "Content-Disposition": f'attachment; filename="{filename}"'
         },
     )
+
 
 # =========================================================
 # OPERATIONAL REPORTS
@@ -331,13 +333,16 @@ def export_operational_report(
     )
 
 
-# JSON report endpoints
+# =========================================================
+# JSON REPORT ENDPOINTS
+# Requires REPORT_VIEW permission
+# =========================================================
 
 @router.get("/staff-requests")
 def get_staff_request_report(
     start_date: date,
     end_date: date,
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("REPORT_VIEW")),
     db: Session = Depends(get_db),
 ):
     return generate_operational_report(
@@ -349,7 +354,7 @@ def get_staff_request_report(
 def get_complaint_report(
     start_date: date,
     end_date: date,
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("REPORT_VIEW")),
     db: Session = Depends(get_db),
 ):
     return generate_operational_report(
@@ -361,7 +366,7 @@ def get_complaint_report(
 def get_requisition_report(
     start_date: date,
     end_date: date,
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("REPORT_VIEW")),
     db: Session = Depends(get_db),
 ):
     return generate_operational_report(
@@ -373,7 +378,7 @@ def get_requisition_report(
 def get_event_report(
     start_date: date,
     end_date: date,
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("REPORT_VIEW")),
     db: Session = Depends(get_db),
 ):
     return generate_operational_report(
@@ -381,13 +386,16 @@ def get_event_report(
     )
 
 
-# CSV export endpoints
+# =========================================================
+# CSV EXPORT ENDPOINTS
+# Requires REPORT_EXPORT permission
+# =========================================================
 
 @router.get("/staff-requests/export")
 def export_staff_request_report(
     start_date: date,
     end_date: date,
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("REPORT_EXPORT")),
     db: Session = Depends(get_db),
 ):
     return export_operational_report(
@@ -399,7 +407,7 @@ def export_staff_request_report(
 def export_complaint_report(
     start_date: date,
     end_date: date,
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("REPORT_EXPORT")),
     db: Session = Depends(get_db),
 ):
     return export_operational_report(
@@ -411,7 +419,7 @@ def export_complaint_report(
 def export_requisition_report(
     start_date: date,
     end_date: date,
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("REPORT_EXPORT")),
     db: Session = Depends(get_db),
 ):
     return export_operational_report(
@@ -423,7 +431,7 @@ def export_requisition_report(
 def export_event_report(
     start_date: date,
     end_date: date,
-    current_user: User = Depends(require_permission("USER_VIEW")),
+    current_user: User = Depends(require_permission("REPORT_EXPORT")),
     db: Session = Depends(get_db),
 ):
     return export_operational_report(
