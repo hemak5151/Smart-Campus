@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
-import "./EventsPage.css";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import "./OperationsPages.css";
 
-const API_BASE = "http://127.0.0.1:8000/api/v1";
+const API = "http://127.0.0.1:8000/api/v1";
 
 const INITIAL_FORM = {
   event_name: "",
@@ -13,67 +13,108 @@ const INITIAL_FORM = {
   expected_attendees: 1,
 };
 
-function EventsPage({ token, canReview }) {
+function formatDate(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "—"
+    : date.toLocaleString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+}
+
+function statusClass(status) {
+  return String(status || "unknown")
+    .toLowerCase()
+    .replaceAll(" ", "-");
+}
+
+function StatCard({ label, value, tone, caption }) {
+  return (
+    <div className={`op-stat-card ${tone || ""}`}>
+      <span className="op-stat-label">{label}</span>
+      <strong className="op-stat-value">{value}</strong>
+      <span className="op-stat-caption">{caption}</span>
+    </div>
+  );
+}
+
+export default function EventsPage({ token, canReview }) {
   const [events, setEvents] = useState([]);
+  const [form, setForm] = useState(INITIAL_FORM);
+  const [remarks, setRemarks] = useState({});
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [updatingId, setUpdatingId] = useState(null);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
-  const [remarks, setRemarks] = useState({});
 
-  const [form, setForm] = useState(INITIAL_FORM);
+  const request = useCallback(
+    async (path, options = {}) => {
+      const response = await fetch(`${API}${path}`, {
+        ...options,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          ...options.headers,
+        },
+      });
 
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    "Content-Type": "application/json",
-  };
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          typeof data.detail === "string"
+            ? data.detail
+            : "The request could not be completed.",
+        );
+      }
+
+      return data;
+    },
+    [token],
+  );
 
   const loadEvents = useCallback(async () => {
     setLoading(true);
     setError("");
 
     try {
-      const endpoint = canReview ? "/events/all" : "/events/";
-
-      const response = await fetch(`${API_BASE}${endpoint}`, {
-        headers,
-      });
-
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Unable to load events.");
-      }
-
+      const data = await request(canReview ? "/events/all" : "/events/");
       setEvents(Array.isArray(data) ? data : data.items || []);
     } catch (err) {
-      setError(err.message);
+      setError(err.message || "Unable to load events.");
     } finally {
       setLoading(false);
     }
-  }, [token, canReview]);
+  }, [request, canReview]);
 
   useEffect(() => {
     loadEvents();
   }, [loadEvents]);
 
-  const handleChange = (event) => {
-    setForm((previous) => ({
-      ...previous,
-      [event.target.name]: event.target.value,
-    }));
+  const updateForm = (field, value) => {
+    setForm((previous) => ({ ...previous, [field]: value }));
   };
 
   const submitEvent = async (event) => {
     event.preventDefault();
-
     if (submitting) return;
 
     setError("");
     setSuccess("");
 
-    if (new Date(form.end_datetime) <= new Date(form.start_datetime)) {
+    if (
+      !form.start_datetime ||
+      !form.end_datetime ||
+      new Date(form.end_datetime) <= new Date(form.start_datetime)
+    ) {
       setError(
         "Event end date and time must be after the start date and time.",
       );
@@ -83,9 +124,8 @@ function EventsPage({ token, canReview }) {
     setSubmitting(true);
 
     try {
-      const response = await fetch(`${API_BASE}/events/`, {
+      await request("/events/", {
         method: "POST",
-        headers,
         body: JSON.stringify({
           ...form,
           expected_attendees: Number(form.expected_attendees),
@@ -94,17 +134,11 @@ function EventsPage({ token, canReview }) {
         }),
       });
 
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Unable to submit event.");
-      }
-
       setSuccess("Event submitted successfully.");
       setForm(INITIAL_FORM);
       await loadEvents();
     } catch (err) {
-      setError(err.message);
+      setError(err.message || "Unable to submit event.");
     } finally {
       setSubmitting(false);
     }
@@ -118,89 +152,157 @@ function EventsPage({ token, canReview }) {
     setUpdatingId(eventId);
 
     try {
-      const response = await fetch(`${API_BASE}/events/${eventId}/status`, {
+      await request(`/events/${eventId}/status`, {
         method: "PATCH",
-        headers,
         body: JSON.stringify({
           status,
           remarks: remarks[eventId]?.trim() || null,
         }),
       });
 
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Unable to update event status.");
-      }
-
       setSuccess(`Event ${status.toLowerCase()} successfully.`);
-
-      setRemarks((previous) => ({
-        ...previous,
-        [eventId]: "",
-      }));
-
+      setRemarks((previous) => ({ ...previous, [eventId]: "" }));
       await loadEvents();
     } catch (err) {
-      setError(err.message);
+      setError(err.message || "Unable to update event status.");
     } finally {
       setUpdatingId(null);
     }
   };
 
-  const formatDate = (value) => {
-    if (!value) return "—";
+  const counts = useMemo(() => {
+    const count = (status) =>
+      events.filter(
+        (item) => String(item.status || "").toUpperCase() === status,
+      ).length;
 
-    const date = new Date(value);
+    return {
+      total: events.length,
+      pending: count("PENDING"),
+      approved: count("APPROVED"),
+      rejected: count("REJECTED"),
+    };
+  }, [events]);
 
-    return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("en-IN");
-  };
+  const filteredEvents = useMemo(() => {
+    const query = search.trim().toLowerCase();
+
+    return events.filter((item) => {
+      const matchesStatus =
+        statusFilter === "ALL" ||
+        String(item.status || "").toUpperCase() === statusFilter;
+
+      const searchable = [
+        item.event_name,
+        item.event_type,
+        item.venue,
+        item.description,
+        item.user_id,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+
+      return matchesStatus && (!query || searchable.includes(query));
+    });
+  }, [events, search, statusFilter]);
 
   return (
-    <div className="events-page">
-      <div className="events-heading">
+    <section className="operations-page events-operations">
+      <header className="op-page-header">
         <div>
-          <h2>Event & Activity Approvals</h2>
-          <p>Submit events and track their approval status.</p>
+          <span className="op-eyebrow">
+            {canReview ? "CAMPUS OPERATIONS / REVIEW" : "CAMPUS OPERATIONS"}
+          </span>
+          <h1>Event &amp; Activity Approvals</h1>
+          <p>
+            {canReview
+              ? "Review event proposals and monitor their approval status."
+              : "Create campus events and follow their approval progress."}
+          </p>
         </div>
 
         <button
           type="button"
-          className="event-refresh"
+          className="op-button op-button-secondary"
           onClick={loadEvents}
           disabled={loading}
         >
-          {loading ? "Refreshing..." : "↻ Refresh"}
+          <span aria-hidden="true">↻</span>
+          {loading ? "Refreshing..." : "Refresh"}
         </button>
+      </header>
+
+      {error && (
+        <div className="op-alert op-alert-error" role="alert">
+          {error}
+        </div>
+      )}
+      {success && (
+        <div className="op-alert op-alert-success" role="status">
+          {success}
+        </div>
+      )}
+
+      <div className="op-stats-grid">
+        <StatCard
+          label="Total events"
+          value={counts.total}
+          tone="op-stat-blue"
+          caption="Events in this view"
+        />
+        <StatCard
+          label="Pending approval"
+          value={counts.pending}
+          tone="op-stat-amber"
+          caption="Awaiting a decision"
+        />
+        <StatCard
+          label="Approved"
+          value={counts.approved}
+          tone="op-stat-green"
+          caption="Approved proposals"
+        />
+        <StatCard
+          label="Rejected"
+          value={counts.rejected}
+          tone="op-stat-red"
+          caption="Not approved"
+        />
       </div>
 
-      {error && <div className="event-alert error">{error}</div>}
-      {success && <div className="event-alert success">{success}</div>}
-
       {!canReview && (
-        <form className="event-form" onSubmit={submitEvent}>
-          <h3>Submit an Event</h3>
+        <section className="op-panel">
+          <div className="op-panel-heading">
+            <div>
+              <span className="op-section-kicker">NEW SUBMISSION</span>
+              <h2>Submit an event</h2>
+              <p>Provide the event details for review.</p>
+            </div>
+            <span className="op-heading-icon" aria-hidden="true">
+              +
+            </span>
+          </div>
 
-          <div className="event-form-grid">
-            <label>
-              Event Name
+          <form className="op-form-grid" onSubmit={submitEvent}>
+            <label className="op-field">
+              <span>Event name</span>
               <input
                 name="event_name"
                 value={form.event_name}
-                onChange={handleChange}
-                placeholder="Enter event name"
+                onChange={(e) => updateForm("event_name", e.target.value)}
+                placeholder="e.g. Annual Technical Symposium"
                 required
                 disabled={submitting}
               />
             </label>
 
-            <label>
-              Event Type
+            <label className="op-field">
+              <span>Event type</span>
               <select
                 name="event_type"
                 value={form.event_type}
-                onChange={handleChange}
-                required
+                onChange={(e) => updateForm("event_type", e.target.value)}
                 disabled={submitting}
               >
                 <option value="SEMINAR">Seminar</option>
@@ -213,183 +315,265 @@ function EventsPage({ token, canReview }) {
               </select>
             </label>
 
-            <label>
-              Venue
+            <label className="op-field">
+              <span>Venue</span>
               <input
                 name="venue"
                 value={form.venue}
-                onChange={handleChange}
+                onChange={(e) => updateForm("venue", e.target.value)}
                 placeholder="Enter event venue"
                 required
                 disabled={submitting}
               />
             </label>
 
-            <label>
-              Expected Attendees
+            <label className="op-field">
+              <span>Expected attendees</span>
               <input
                 type="number"
                 name="expected_attendees"
                 min="1"
                 value={form.expected_attendees}
-                onChange={handleChange}
+                onChange={(e) =>
+                  updateForm("expected_attendees", e.target.value)
+                }
                 required
                 disabled={submitting}
               />
             </label>
 
-            <label>
-              Start Date and Time
+            <label className="op-field">
+              <span>Start date and time</span>
               <input
                 type="datetime-local"
                 name="start_datetime"
                 value={form.start_datetime}
-                onChange={handleChange}
+                onChange={(e) => updateForm("start_datetime", e.target.value)}
                 required
                 disabled={submitting}
               />
             </label>
 
-            <label>
-              End Date and Time
+            <label className="op-field">
+              <span>End date and time</span>
               <input
                 type="datetime-local"
                 name="end_datetime"
                 value={form.end_datetime}
-                onChange={handleChange}
+                onChange={(e) => updateForm("end_datetime", e.target.value)}
                 required
                 disabled={submitting}
               />
             </label>
 
-            <label className="event-full-width">
-              Description
+            <label className="op-field op-field-full">
+              <span>Description</span>
               <textarea
                 name="description"
                 value={form.description}
-                onChange={handleChange}
+                onChange={(e) => updateForm("description", e.target.value)}
                 placeholder="Describe the event and its purpose"
-                rows="4"
+                rows={3}
                 required
                 disabled={submitting}
               />
             </label>
-          </div>
 
-          <button type="submit" disabled={submitting}>
-            {submitting ? "Submitting..." : "Submit Event"}
-          </button>
-        </form>
+            <div className="op-form-footer">
+              <span className="op-muted">
+                Submitted events will appear in your event list.
+              </span>
+              <button
+                type="submit"
+                className="op-button op-button-primary"
+                disabled={submitting}
+              >
+                {submitting ? "Submitting..." : "Submit event"}
+              </button>
+            </div>
+          </form>
+        </section>
       )}
 
-      <section className="event-list">
-        <div className="event-list-heading">
-          <h3>{canReview ? "All Events" : "My Events"}</h3>
-          <span>{events.length} records</span>
+      <section className="op-panel">
+        <div className="op-list-header">
+          <div>
+            <span className="op-section-kicker">EVENT REGISTER</span>
+            <h2>{canReview ? "All events" : "My events"}</h2>
+            <p>
+              Showing {filteredEvents.length} of {events.length} events
+            </p>
+          </div>
+        </div>
+
+        <div className="op-toolbar">
+          <label className="op-search">
+            <span aria-hidden="true">⌕</span>
+            <input
+              type="search"
+              placeholder="Search event, venue or type..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </label>
+
+          <select
+            className="op-filter"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            aria-label="Filter events by status"
+          >
+            <option value="ALL">All statuses</option>
+            <option value="PENDING">Pending</option>
+            <option value="APPROVED">Approved</option>
+            <option value="REJECTED">Rejected</option>
+            <option value="COMPLETED">Completed</option>
+          </select>
         </div>
 
         {loading ? (
-          <p className="event-empty">Loading events...</p>
-        ) : events.length === 0 ? (
-          <p className="event-empty">No events found.</p>
+          <div className="op-empty-state">Loading events...</div>
+        ) : filteredEvents.length === 0 ? (
+          <div className="op-empty-state">
+            <span className="op-empty-icon" aria-hidden="true">
+              ◷
+            </span>
+            <strong>No events found</strong>
+            <p>
+              {events.length
+                ? "Try changing your search or status filter."
+                : "Events submitted in this view will appear here."}
+            </p>
+          </div>
         ) : (
-          <div className="event-table-wrapper">
-            <table className="event-table">
-              <thead>
-                <tr>
-                  {canReview && <th>Requester</th>}
-                  <th>Event</th>
-                  <th>Type</th>
-                  <th>Venue</th>
-                  <th>Attendees</th>
-                  <th>Start</th>
-                  <th>End</th>
-                  <th>Description</th>
-                  <th>Status</th>
-                  {canReview && <th>Review Action</th>}
-                </tr>
-              </thead>
+          <div className="op-record-grid">
+            {filteredEvents.map((item) => (
+              <article className="op-record-card" key={item.event_id}>
+                <div className="op-record-topline">
+                  <span className="op-record-category">
+                    {String(item.event_type || "EVENT").replaceAll("_", " ")}
+                  </span>
+                  <span
+                    className={`op-status status-${statusClass(item.status)}`}
+                  >
+                    {item.status || "Unknown"}
+                  </span>
+                </div>
 
-              <tbody>
-                {events.map((item) => (
-                  <tr key={item.event_id}>
-                    {canReview && <td>#{item.user_id}</td>}
+                <h3>{item.event_name || "Untitled event"}</h3>
+                <p className="op-record-description">
+                  {item.description || "No description provided."}
+                </p>
 
-                    <td>{item.event_name}</td>
-                    <td>{item.event_type}</td>
-                    <td>{item.venue}</td>
-                    <td>{item.expected_attendees}</td>
-                    <td>{formatDate(item.start_datetime)}</td>
-                    <td>{formatDate(item.end_datetime)}</td>
-                    <td>{item.description || "—"}</td>
-
-                    <td>
-                      <span
-                        className={`event-status ${String(
-                          item.status || "",
-                        ).toLowerCase()}`}
-                      >
-                        {item.status || "Unknown"}
+                <div className="op-record-meta">
+                  <div>
+                    <span className="op-meta-icon" aria-hidden="true">
+                      ⌖
+                    </span>
+                    <span>{item.venue || "Venue not specified"}</span>
+                  </div>
+                  <div>
+                    <span className="op-meta-icon" aria-hidden="true">
+                      ◷
+                    </span>
+                    <span>{formatDate(item.start_datetime)}</span>
+                  </div>
+                  <div>
+                    <span className="op-meta-icon" aria-hidden="true">
+                      ◉
+                    </span>
+                    <span>
+                      {item.expected_attendees ?? "—"} expected attendees
+                    </span>
+                  </div>
+                  {canReview && (
+                    <div>
+                      <span className="op-meta-icon" aria-hidden="true">
+                        #
                       </span>
-                    </td>
+                      <span>Requester ID: {item.user_id ?? "—"}</span>
+                    </div>
+                  )}
+                </div>
 
-                    {canReview && (
-                      <td className="event-actions">
-                        {item.status === "PENDING" ? (
-                          <>
-                            <textarea
-                              rows="2"
-                              placeholder="Remarks (optional)"
-                              value={remarks[item.event_id] || ""}
-                              onChange={(event) =>
-                                setRemarks((previous) => ({
-                                  ...previous,
-                                  [item.event_id]: event.target.value,
-                                }))
-                              }
-                              disabled={updatingId !== null}
-                            />
+                <details className="op-record-details">
+                  <summary>View event details</summary>
+                  <div className="op-detail-grid">
+                    <div>
+                      <span>Start</span>
+                      <strong>{formatDate(item.start_datetime)}</strong>
+                    </div>
+                    <div>
+                      <span>End</span>
+                      <strong>{formatDate(item.end_datetime)}</strong>
+                    </div>
+                    <div>
+                      <span>Venue</span>
+                      <strong>{item.venue || "—"}</strong>
+                    </div>
+                    <div>
+                      <span>Attendees</span>
+                      <strong>{item.expected_attendees ?? "—"}</strong>
+                    </div>
+                  </div>
+                </details>
 
-                            <button
-                              type="button"
-                              className="event-approve"
-                              disabled={updatingId !== null}
-                              onClick={() =>
-                                updateStatus(item.event_id, "APPROVED")
-                              }
-                            >
-                              {updatingId === item.event_id
-                                ? "Updating..."
-                                : "Approve"}
-                            </button>
+                {canReview && item.status === "PENDING" && (
+                  <div className="op-review-area">
+                    <label className="op-field">
+                      <span>Review remarks (optional)</span>
+                      <textarea
+                        rows={2}
+                        placeholder="Add remarks for this decision..."
+                        value={remarks[item.event_id] || ""}
+                        onChange={(e) =>
+                          setRemarks((previous) => ({
+                            ...previous,
+                            [item.event_id]: e.target.value,
+                          }))
+                        }
+                        disabled={updatingId !== null}
+                      />
+                    </label>
+                    <div className="op-review-actions">
+                      <button
+                        type="button"
+                        className="op-button op-button-success"
+                        disabled={updatingId !== null}
+                        onClick={() => updateStatus(item.event_id, "APPROVED")}
+                      >
+                        {updatingId === item.event_id
+                          ? "Updating..."
+                          : "Approve event"}
+                      </button>
+                      <button
+                        type="button"
+                        className="op-button op-button-danger"
+                        disabled={updatingId !== null}
+                        onClick={() => updateStatus(item.event_id, "REJECTED")}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                )}
 
-                            <button
-                              type="button"
-                              className="event-reject"
-                              disabled={updatingId !== null}
-                              onClick={() =>
-                                updateStatus(item.event_id, "REJECTED")
-                              }
-                            >
-                              Reject
-                            </button>
-                          </>
-                        ) : item.status === "APPROVED" ? (
-                          <span>Awaiting assigned staff completion</span>
-                        ) : (
-                          <span>Action completed</span>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                {canReview && item.status === "APPROVED" && (
+                  <div className="op-card-note">
+                    Awaiting assigned staff completion
+                  </div>
+                )}
+                {canReview &&
+                  ["REJECTED", "COMPLETED"].includes(item.status) && (
+                    <div className="op-card-note">
+                      This review action is complete.
+                    </div>
+                  )}
+              </article>
+            ))}
           </div>
         )}
       </section>
-    </div>
+    </section>
   );
 }
-
-export default EventsPage;
