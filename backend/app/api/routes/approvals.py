@@ -94,10 +94,7 @@ def get_approval_subject_details(subject_type: str, subject):
             ("Remarks", ("remarks",)),
         ],
         "REQUISITION": [
-            (
-                "Item",
-                ("item_name", "item", "resource_name", "title"),
-            ),
+            ("Item", ("item_name", "item", "resource_name", "title")),
             ("Category", ("category", "item_category")),
             ("Quantity", ("quantity",)),
             (
@@ -111,10 +108,7 @@ def get_approval_subject_details(subject_type: str, subject):
             ("Remarks", ("remarks",)),
         ],
         "EVENT": [
-            (
-                "Event",
-                ("event_name", "title", "subject", "name"),
-            ),
+            ("Event", ("event_name", "title", "subject", "name")),
             ("Category", ("event_type", "category")),
             (
                 "Description / Purpose",
@@ -139,13 +133,33 @@ def get_approval_subject_details(subject_type: str, subject):
     return details
 
 
+def is_admin_user(db: Session, user: User) -> bool:
+    """Check whether the user has an active Administrator role."""
+    return (
+        db.query(UserRole)
+        .join(Role, Role.role_id == UserRole.role_id)
+        .filter(
+            UserRole.user_id == user.user_id,
+            Role.role_code.in_(["ADMIN", "ADMINISTRATOR"]),
+            Role.is_active.is_(True),
+        )
+        .first()
+        is not None
+    )
+
+
 def can_user_act_on_step(
     db: Session,
     step: ApprovalStep | None,
     user: User,
 ) -> bool:
+    """Check whether a user can act on a step, including admin override."""
     if not step:
         return False
+
+    # Administrators can act on any active approval step.
+    if is_admin_user(db, user):
+        return True
 
     if step.approver_user_id:
         authorized = step.approver_user_id == user.user_id
@@ -457,6 +471,7 @@ def list_instances(
     )
 
     visible_instances = []
+    is_admin = is_admin_user(db, current_user)
 
     for item in instances:
         current_step = (
@@ -467,11 +482,12 @@ def list_instances(
 
         can_act = (
             item.approval_status == "IN_PROGRESS"
-            and can_user_act_on_step(db, current_step, current_user)
+            and (
+                is_admin
+                or can_user_act_on_step(db, current_step, current_user)
+            )
         )
 
-        # Allow users who participated in ANY step of this workflow
-        # to see its approval history, even after the step has advanced.
         workflow_steps = (
             db.query(ApprovalStep)
             .filter(
@@ -480,7 +496,7 @@ def list_instances(
             .all()
         )
 
-        can_view_history = any(
+        can_view_history = is_admin or any(
             can_user_act_on_step(db, step, current_user)
             for step in workflow_steps
         )
@@ -492,7 +508,6 @@ def list_instances(
         ):
             continue
 
-        # Fetch the actual submission linked to this approval instance.
         subject = get_subject(
             db,
             item.subject_type,
@@ -582,7 +597,12 @@ def take_approval_action(
             detail="Current approval step not found.",
         )
 
-    authorized = can_user_act_on_step(db, step, current_user)
+    is_admin = is_admin_user(db, current_user)
+
+    authorized = (
+        is_admin
+        or can_user_act_on_step(db, step, current_user)
+    )
 
     if not authorized:
         raise HTTPException(
@@ -634,15 +654,20 @@ def take_approval_action(
         )
 
     else:
-        next_step = (
-            db.query(ApprovalStep)
-            .filter(
-                ApprovalStep.workflow_id == instance.workflow_id,
-                ApprovalStep.step_order > step.step_order,
+        next_step = None
+
+        # Normal approvers follow the configured sequence.
+        # Administrators can make a final decision at any step.
+        if not is_admin:
+            next_step = (
+                db.query(ApprovalStep)
+                .filter(
+                    ApprovalStep.workflow_id == instance.workflow_id,
+                    ApprovalStep.step_order > step.step_order,
+                )
+                .order_by(ApprovalStep.step_order)
+                .first()
             )
-            .order_by(ApprovalStep.step_order)
-            .first()
-        )
 
         if next_step:
             instance.current_step_id = next_step.step_id
@@ -704,7 +729,10 @@ def get_approval_history(
             detail="Approval instance not found.",
         )
 
-    can_view = instance.initiated_by == current_user.user_id
+    can_view = (
+        instance.initiated_by == current_user.user_id
+        or is_admin_user(db, current_user)
+    )
 
     if not can_view:
         workflow_steps = (
