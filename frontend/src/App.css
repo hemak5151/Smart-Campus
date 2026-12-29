@@ -1127,3 +1127,140 @@
     font-size: 23px;
   }
 }
+
+/* Overview: recent unread activity */
+.activity-feed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.activity-feed-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.activity-feed-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid #e0e7ef;
+  border-radius: 12px;
+  padding: 14px;
+  background: #fff;
+  color: #172c45;
+  cursor: pointer;
+  transition:
+    border-color 0.2s,
+    transform 0.2s,
+    box-shadow 0.2s;
+}
+
+.activity-feed-item:hover {
+  border-color: #7aa7d8;
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px #142c4712;
+}
+
+.activity-feed-item:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.activity-feed-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.activity-blue {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.activity-red {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.activity-purple {
+  background: #ede9fe;
+  color: #6d28d9;
+}
+
+.activity-orange {
+  background: #ffedd5;
+  color: #c2410c;
+}
+
+.activity-green {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.activity-neutral {
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.activity-feed-content {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.activity-feed-content > span {
+  color: #475569;
+  font-size: 14px;
+}
+
+.activity-feed-content small {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.activity-feed-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2563eb;
+  flex-shrink: 0;
+}
+
+.activity-empty {
+  padding: 18px 0;
+  color: #64748b;
+}
+
+@media (max-width: 600px) {
+  .activity-feed-item {
+    gap: 9px;
+    padding: 10px;
+  }
+
+  .activity-feed-icon {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-feed-item {
+    transition: none;
+  }
+
+  .activity-feed-item:hover {
+    transform: none;
+  }
+}

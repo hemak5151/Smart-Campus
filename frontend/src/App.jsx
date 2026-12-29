@@ -361,49 +361,74 @@ function App() {
     };
   }, [user]);
 
-  // Refresh unread notification count
+  const [activityItems, setActivityItems] = useState([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState("");
+  const [activityRefresh, setActivityRefresh] = useState(0);
+  const [activityNow, setActivityNow] = useState(Date.now());
+
+  // Poll the authenticated unread endpoint; opening the feed never marks items read.
   useEffect(() => {
     if (!user) {
       setUnreadCount(0);
+      setActivityItems([]);
+      setActivityError("");
+      setActivityLoading(false);
       return;
     }
 
     let cancelled = false;
+    let inFlight = false;
+    const controller = new AbortController();
 
-    async function loadUnreadCount() {
+    async function loadActivity() {
       const token = localStorage.getItem(TOKEN_KEY);
-      if (!token) return;
-
+      if (!token || inFlight) return;
+      inFlight = true;
+      setActivityLoading(true);
       try {
         const response = await fetch(`${API_BASE}/notifications/unread`, {
           headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
         });
-
-        if (!response.ok) return;
-
+        if (!response.ok) throw new Error("Unable to refresh activity.");
         const data = await response.json();
-
-        const unreadItems = Array.isArray(data)
+        const items = Array.isArray(data)
           ? data
           : data.notifications || data.items || [];
-
+        if (!Array.isArray(items))
+          throw new Error("Invalid notification response.");
         if (!cancelled) {
-          setUnreadCount(unreadItems.length);
+          setUnreadCount(items.length);
+          setActivityItems(
+            [...items]
+              .sort(
+                (a, b) =>
+                  (Date.parse(b.created_at) || 0) -
+                  (Date.parse(a.created_at) || 0),
+              )
+              .slice(0, 5),
+          );
+          setActivityNow(Date.now());
+          setActivityError("");
         }
       } catch (err) {
-        console.error("Unable to refresh unread notification count:", err);
+        if (!cancelled)
+          setActivityError("Unable to refresh activity. Please try again.");
+      } finally {
+        inFlight = false;
+        if (!cancelled) setActivityLoading(false);
       }
     }
 
-    loadUnreadCount();
-
-    const intervalId = setInterval(loadUnreadCount, 30000);
-
+    loadActivity();
+    const intervalId = setInterval(loadActivity, 30000);
     return () => {
       cancelled = true;
+      controller.abort();
       clearInterval(intervalId);
     };
-  }, [user, activePage]);
+  }, [user, activePage, activityRefresh]);
 
   // Login
   async function handleLogin(event) {
@@ -917,6 +942,92 @@ function App() {
                 </section>
               )}
 
+              {uniqueMenuItems.some(([page]) => page === "Notifications") && (
+                <section className="overview-section activity-feed">
+                  <div className="overview-section-heading">
+                    <div>
+                      <p className="eyebrow">CAMPUS UPDATES</p>
+                      <h2>Recent unread activity</h2>
+                    </div>
+
+                    <div className="activity-feed-actions">
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={activityLoading}
+                        onClick={() => setActivityRefresh((n) => n + 1)}
+                      >
+                        {activityLoading ? "Refreshing..." : "↻ Refresh"}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => setActivePage("Notifications")}
+                      >
+                        View all →
+                      </button>
+                    </div>
+                  </div>
+
+                  <p className="section-caption">Updates every 30 seconds</p>
+
+                  {activityError && (
+                    <div className="info-banner">{activityError}</div>
+                  )}
+
+                  {activityLoading && activityItems.length === 0 ? (
+                    <div className="info-banner">Loading activity...</div>
+                  ) : activityItems.length === 0 ? (
+                    !activityError && (
+                      <div className="activity-empty">
+                        No unread notifications.
+                      </div>
+                    )
+                  ) : (
+                    <div className="activity-feed-list">
+                      {activityItems.map((item) => (
+                        <button
+                          type="button"
+                          className="activity-feed-item"
+                          key={item.notification_id}
+                          onClick={() => setActivePage("Notifications")}
+                        >
+                          <span
+                            className={`activity-feed-icon ${activityTone(
+                              item.related_module,
+                            )}`}
+                            aria-hidden="true"
+                          >
+                            {activitySymbol(item.related_module)}
+                          </span>
+
+                          <span className="activity-feed-content">
+                            <strong>
+                              {item.notification_title || "Campus notification"}
+                            </strong>
+                            <span>{item.message}</span>
+                            <small>
+                              {item.related_module || "General"} ·{" "}
+                              {relativeActivityTime(
+                                item.created_at,
+                                activityNow,
+                              )}
+                            </small>
+                          </span>
+
+                          <span
+                            className="activity-feed-dot"
+                            aria-label="Unread"
+                          />
+                          <span aria-hidden="true">→</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
               <section className="overview-section">
                 <div className="overview-section-heading">
                   <div>
@@ -1023,6 +1134,46 @@ function App() {
       </div>
     </div>
   );
+}
+
+function activityTone(module) {
+  const name = String(module || "").toLowerCase();
+
+  if (name.includes("complaint")) return "activity-red";
+  if (name.includes("booking")) return "activity-blue";
+  if (name.includes("event")) return "activity-purple";
+  if (name.includes("requisition")) return "activity-orange";
+  if (name.includes("request")) return "activity-green";
+
+  return "activity-neutral";
+}
+
+function activitySymbol(module) {
+  return {
+    "activity-red": "!",
+    "activity-blue": "▦",
+    "activity-purple": "✓",
+    "activity-orange": "▤",
+    "activity-green": "☷",
+    "activity-neutral": "♧",
+  }[activityTone(module)];
+}
+
+function relativeActivityTime(date, now) {
+  const time = Date.parse(date);
+
+  if (!Number.isFinite(time)) {
+    return "Date unavailable";
+  }
+
+  const minutes = Math.floor(Math.max(0, now - time) / 60000);
+
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} hr ago`;
+  if (minutes < 10080) return `${Math.floor(minutes / 1440)} days ago`;
+
+  return new Date(time).toLocaleDateString("en-IN");
 }
 
 function iconSymbol(name) {
