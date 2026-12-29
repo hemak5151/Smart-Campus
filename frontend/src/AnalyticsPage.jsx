@@ -26,6 +26,16 @@ const REPORTS = {
   },
 };
 
+const CHART_COLORS = [
+  "#3478c5",
+  "#16a085",
+  "#e5a23b",
+  "#8b6bc1",
+  "#e16b75",
+  "#38a6b5",
+  "#64748b",
+];
+
 function formatDate(value) {
   if (!value) return "—";
   return new Date(value).toLocaleDateString("en-IN");
@@ -35,6 +45,104 @@ function formatValue(value) {
   if (value === null || value === undefined || value === "") return "—";
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
+}
+
+function numericValue(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
+}
+
+function DonutChart({ items, centerValue, centerLabel }) {
+  const total = items.reduce((sum, item) => sum + numericValue(item.value), 0);
+
+  let currentAngle = 0;
+
+  const gradient =
+    total > 0
+      ? items
+          .map((item, index) => {
+            const percentage = (numericValue(item.value) / total) * 100;
+            const start = currentAngle;
+            currentAngle += percentage * 3.6;
+
+            return `${CHART_COLORS[index % CHART_COLORS.length]} ${start}deg ${currentAngle}deg`;
+          })
+          .join(", ")
+      : "#e9eef5 0deg 360deg";
+
+  return (
+    <div className="analytics-donut-layout">
+      <div
+        className="analytics-donut"
+        style={{ background: `conic-gradient(${gradient})` }}
+      >
+        <div className="analytics-donut-hole">
+          <strong>{centerValue ?? total}</strong>
+          <span>{centerLabel || "Total"}</span>
+        </div>
+      </div>
+
+      <div className="analytics-chart-legend">
+        {items.map((item, index) => (
+          <div className="analytics-legend-item" key={item.label}>
+            <span
+              className="analytics-legend-dot"
+              style={{
+                backgroundColor: CHART_COLORS[index % CHART_COLORS.length],
+              }}
+            />
+            <span className="analytics-legend-label">{item.label}</span>
+            <strong>{numericValue(item.value)}</strong>
+          </div>
+        ))}
+
+        {items.length === 0 && (
+          <p className="analytics-no-chart-data">No data available.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function BarChart({ items, valueLabel = "Bookings" }) {
+  const maxValue = Math.max(
+    ...items.map((item) => numericValue(item.value)),
+    0,
+  );
+
+  return (
+    <div className="analytics-bar-chart">
+      {items.length > 0 ? (
+        items.map((item, index) => {
+          const value = numericValue(item.value);
+          const width = maxValue > 0 ? (value / maxValue) * 100 : 0;
+
+          return (
+            <div className="analytics-bar-item" key={item.label}>
+              <div className="analytics-bar-info">
+                <span title={item.label}>{item.label}</span>
+                <strong>
+                  {value} {valueLabel}
+                </strong>
+              </div>
+
+              <div className="analytics-bar-track">
+                <div
+                  className="analytics-bar-fill"
+                  style={{
+                    width: `${width}%`,
+                    backgroundColor: CHART_COLORS[index % CHART_COLORS.length],
+                  }}
+                />
+              </div>
+            </div>
+          );
+        })
+      ) : (
+        <p className="analytics-no-chart-data">No data available.</p>
+      )}
+    </div>
+  );
 }
 
 export default function AnalyticsPage({ token }) {
@@ -113,9 +221,35 @@ export default function AnalyticsPage({ token }) {
 
   const isRoomReport = reportType === "room-utilization";
   const records = report?.records || [];
+  const rooms = report?.rooms || [];
   const statusSummary = report?.status_summary || {};
-
   const columns = records.length > 0 ? Object.keys(records[0]) : [];
+
+  const roomChartItems = rooms.map((room) => ({
+    label: room.room_number || room.room_name || `Room ${room.room_id}`,
+    value: numericValue(room.total_bookings),
+  }));
+
+  const totalBookings = numericValue(report?.total_bookings);
+  const approvedBookings = numericValue(report?.total_approved_bookings);
+  const otherBookings = Math.max(totalBookings - approvedBookings, 0);
+
+  const roomStatusItems = [
+    { label: "Approved", value: approvedBookings },
+    { label: "Other bookings", value: otherBookings },
+  ];
+
+  const statusChartItems = Object.entries(statusSummary).map(
+    ([status, count]) => ({
+      label: status.replaceAll("_", " "),
+      value: numericValue(count),
+    }),
+  );
+
+  const statusTotal = statusChartItems.reduce(
+    (sum, item) => sum + item.value,
+    0,
+  );
 
   return (
     <div className="analytics-page">
@@ -131,7 +265,7 @@ export default function AnalyticsPage({ token }) {
           onClick={exportReport}
           disabled={!report || loading}
         >
-          Export CSV
+          <span>↓</span> Export CSV
         </button>
       </div>
 
@@ -205,6 +339,42 @@ export default function AnalyticsPage({ token }) {
                 </article>
               </section>
 
+              <section className="analytics-charts">
+                <article className="analytics-chart-card analytics-chart-wide">
+                  <div className="analytics-chart-heading">
+                    <div>
+                      <span className="analytics-chart-kicker">
+                        ROOM ANALYSIS
+                      </span>
+                      <h2>Bookings by Room</h2>
+                      <p>Booking volume across campus rooms.</p>
+                    </div>
+                    <span className="analytics-chart-icon">▥</span>
+                  </div>
+
+                  <BarChart items={roomChartItems} />
+                </article>
+
+                <article className="analytics-chart-card">
+                  <div className="analytics-chart-heading">
+                    <div>
+                      <span className="analytics-chart-kicker">
+                        BOOKING OVERVIEW
+                      </span>
+                      <h2>Booking Status</h2>
+                      <p>Approved compared with other bookings.</p>
+                    </div>
+                    <span className="analytics-chart-icon">◉</span>
+                  </div>
+
+                  <DonutChart
+                    items={roomStatusItems}
+                    centerValue={totalBookings}
+                    centerLabel="Bookings"
+                  />
+                </article>
+              </section>
+
               <section className="analytics-table-section">
                 <div className="analytics-table-heading">
                   <div>
@@ -228,7 +398,7 @@ export default function AnalyticsPage({ token }) {
                       </tr>
                     </thead>
                     <tbody>
-                      {report.rooms.map((room) => (
+                      {rooms.map((room) => (
                         <tr key={room.room_id}>
                           <td>
                             <strong>{room.room_number}</strong>
@@ -241,7 +411,7 @@ export default function AnalyticsPage({ token }) {
                           <td>{room.hours_utilized}</td>
                         </tr>
                       ))}
-                      {report.rooms.length === 0 && (
+                      {rooms.length === 0 && (
                         <tr>
                           <td colSpan="6">No rooms found.</td>
                         </tr>
@@ -265,6 +435,42 @@ export default function AnalyticsPage({ token }) {
                     <strong>{count}</strong>
                   </article>
                 ))}
+              </section>
+
+              <section className="analytics-charts">
+                <article className="analytics-chart-card">
+                  <div className="analytics-chart-heading">
+                    <div>
+                      <span className="analytics-chart-kicker">
+                        STATUS OVERVIEW
+                      </span>
+                      <h2>Record Distribution</h2>
+                      <p>Breakdown by current status.</p>
+                    </div>
+                    <span className="analytics-chart-icon">◉</span>
+                  </div>
+
+                  <DonutChart
+                    items={statusChartItems}
+                    centerValue={statusTotal}
+                    centerLabel="Records"
+                  />
+                </article>
+
+                <article className="analytics-chart-card analytics-chart-wide">
+                  <div className="analytics-chart-heading">
+                    <div>
+                      <span className="analytics-chart-kicker">
+                        STATUS ANALYSIS
+                      </span>
+                      <h2>Records by Status</h2>
+                      <p>Compare the number of records in each status.</p>
+                    </div>
+                    <span className="analytics-chart-icon">▥</span>
+                  </div>
+
+                  <BarChart items={statusChartItems} valueLabel="records" />
+                </article>
               </section>
 
               <section className="analytics-table-section">

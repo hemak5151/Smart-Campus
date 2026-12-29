@@ -61,7 +61,12 @@ const navigation = {
 };
 
 const dashboardCards = [
-  { key: "total_users", label: "Total Users", color: "blue", icon: "Users" },
+  {
+    key: "total_users",
+    label: "Total Users",
+    color: "blue",
+    icon: "Users",
+  },
   {
     key: "total_rooms",
     label: "Total Rooms",
@@ -99,6 +104,67 @@ const dashboardCards = [
     icon: "CalendarCheck",
   },
 ];
+
+const dashboardProfiles = {
+  ADMIN: {
+    eyebrow: "ADMINISTRATION OVERVIEW",
+    description:
+      "Monitor campus operations, manage resources and keep track of pending activities.",
+    workspaceTitle: "Manage your campus",
+    workspaceDescription:
+      "Access administration tools, review pending items and monitor campus operations from one place.",
+    actions: [
+      ["User Management", "Users", "Manage campus users"],
+      ["Room & Lab Booking", "CalendarDays", "View room bookings"],
+      ["Staff Requests", "ClipboardList", "Review staff requests"],
+      ["Analytics & Reports", "ChartNoAxesCombined", "Explore campus reports"],
+    ],
+  },
+  HOD: {
+    eyebrow: "DEPARTMENT OVERVIEW",
+    description:
+      "Review requests, coordinate department resources and monitor ongoing activities.",
+    workspaceTitle: "Coordinate your department",
+    workspaceDescription:
+      "Manage staff requests, review complaints and requisitions, and keep department activities moving.",
+    actions: [
+      ["Staff Requests", "ClipboardList", "Review staff requests"],
+      ["Room & Lab Booking", "CalendarDays", "Manage room bookings"],
+      ["Complaints", "Wrench", "Review complaints"],
+      ["Analytics & Reports", "ChartNoAxesCombined", "View reports"],
+    ],
+  },
+  FACULTY: {
+    eyebrow: "FACULTY WORKSPACE",
+    description:
+      "Access your bookings, submit requests and stay connected with campus activities.",
+    workspaceTitle: "Your teaching workspace",
+    workspaceDescription:
+      "Use campus services to manage resource bookings, follow up on requests and stay informed about events.",
+    actions: [
+      ["Room & Lab Booking", "CalendarDays", "Book rooms and labs"],
+      ["My Requests", "ClipboardList", "Track your requests"],
+      ["Complaints", "Wrench", "Submit or track complaints"],
+      ["Requisitions", "ShoppingCart", "Manage requisitions"],
+      ["Events", "CalendarCheck", "Explore campus events"],
+    ],
+  },
+  STAFF: {
+    eyebrow: "STAFF WORKSPACE",
+    description:
+      "Keep track of assigned work and access the campus services you use every day.",
+    workspaceTitle: "Your daily workspace",
+    workspaceDescription:
+      "Stay on top of assigned tasks, follow up on requests and access campus operations.",
+    actions: [
+      ["My Tasks", "ClipboardList", "View assigned tasks"],
+      ["My Requests", "FileText", "Track your requests"],
+      ["Room & Lab Booking", "CalendarDays", "View room bookings"],
+      ["Complaints", "AlertCircle", "Manage complaints"],
+      ["Requisitions", "ShoppingCart", "Manage requisitions"],
+    ],
+  },
+};
 
 function App() {
   const [email, setEmail] = useState("");
@@ -155,9 +221,24 @@ function App() {
     restoreSession();
   }, []);
 
-  // Load dashboard summary
+  // Determine the dashboard role
+  const roles = user?.roles || [];
+  const roleCodes = roles.map((role) => role.role_code);
+
+  const dashboardRole = ["ADMIN", "HOD", "FACULTY", "STAFF"].find((code) =>
+    roleCodes.includes(code),
+  );
+
+  const canViewCampusSummary = ["ADMIN", "HOD"].includes(dashboardRole);
+
+  // Load campus dashboard summary only for ADMIN and HOD
   useEffect(() => {
-    if (!user) return;
+    if (!user || !canViewCampusSummary) {
+      setSummary(null);
+      setSummaryError("");
+      setSummaryLoading(false);
+      return;
+    }
 
     let cancelled = false;
 
@@ -167,6 +248,7 @@ function App() {
 
       try {
         const token = localStorage.getItem(TOKEN_KEY);
+
         const response = await fetch(`${API_BASE}/dashboard/summary`, {
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -174,7 +256,7 @@ function App() {
         if (!response.ok) {
           throw new Error(
             response.status === 403
-              ? "Your account does not have permission to view system-wide dashboard statistics."
+              ? "Your account does not have permission to view dashboard statistics."
               : "Unable to load dashboard statistics.",
           );
         }
@@ -200,11 +282,11 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [user, activePage]);
+  }, [user, activePage, canViewCampusSummary]);
 
   // Load individual assigned work for STAFF
   useEffect(() => {
-    const isStaff = user?.roles?.some((role) => role.role_code === "STAFF");
+    const isStaff = roleCodes.includes("STAFF");
 
     if (!user || !isStaff) {
       setAssignedWork({ total: 0, inProgress: 0, completed: 0 });
@@ -248,6 +330,7 @@ function App() {
         const tasks = taskGroups.flat();
 
         const completedStatuses = ["RESOLVED", "CLOSED", "COMPLETED"];
+
         const counts = {
           total: tasks.length,
           inProgress: tasks.filter((task) => task.status === "IN_PROGRESS")
@@ -342,7 +425,9 @@ function App() {
       }
 
       localStorage.setItem(TOKEN_KEY, data.access_token);
+
       const userData = await fetchCurrentUser(data.access_token);
+
       setUser(userData);
       setPassword("");
       setActivePage("Overview");
@@ -361,7 +446,9 @@ function App() {
     setEmail("");
     setPassword("");
     setSummary(null);
+    setSummaryError("");
     setAssignedWork({ total: 0, inProgress: 0, completed: 0 });
+    setAssignedWorkError("");
     setActivePage("Overview");
     setError("");
   }
@@ -454,8 +541,6 @@ function App() {
     );
   }
 
-  const roles = user.roles || [];
-  const roleCodes = roles.map((role) => role.role_code);
   const roleName = roles.map((role) => role.role_name).join(", ") || "User";
 
   const menuItems = roleCodes.flatMap((code) => navigation[code] || []);
@@ -472,6 +557,13 @@ function App() {
   const selectedPage = uniqueMenuItems.find((item) => item[0] === activePage);
 
   const isOverview = activePage === "Overview";
+
+  const dashboardProfile =
+    dashboardProfiles[dashboardRole] || dashboardProfiles.FACULTY;
+
+  const dashboardActions = dashboardProfile.actions.filter(([page]) =>
+    uniqueMenuItems.some((item) => item[0] === page),
+  );
 
   return (
     <div className="app-shell">
@@ -506,6 +598,7 @@ function App() {
             >
               <span className="nav-symbol">{iconSymbol(icon)}</span>
               <span>{label}</span>
+
               {label === "Notifications" && unreadCount > 0 && (
                 <span className="nav-unread-count">
                   {unreadCount > 99 ? "99+" : unreadCount}
@@ -641,81 +734,121 @@ function App() {
           ) : activePage === "My Tasks" ? (
             <MyTasksPage token={localStorage.getItem(TOKEN_KEY)} />
           ) : isOverview ? (
-            <>
-              <div className="page-heading">
-                <div>
-                  <p className="eyebrow">CAMPUS OVERVIEW</p>
-                  <h1>Welcome, {user.full_name?.split(" ")[0]}</h1>
-                  <p>Here's what's happening across your campus.</p>
+            <div className="overview-dashboard">
+              <section className="overview-hero">
+                <div className="overview-hero-content">
+                  <p className="eyebrow">{dashboardProfile.eyebrow}</p>
+
+                  <h1>Welcome back, {user.full_name?.split(" ")[0]}!</h1>
+
+                  <p>{dashboardProfile.description}</p>
+
+                  <div className="overview-hero-meta">
+                    <span className="overview-role">{roleName}</span>
+                    <span>
+                      {new Date().toLocaleDateString("en-IN", {
+                        weekday: "long",
+                        day: "numeric",
+                        month: "long",
+                      })}
+                    </span>
+                  </div>
                 </div>
 
-                <span className="role-chip">{roleName}</span>
-              </div>
-
-              {summaryLoading && (
-                <div className="info-banner">
-                  Loading dashboard statistics...
+                <div className="overview-hero-decoration" aria-hidden="true">
+                  <span className="hero-decoration-circle">
+                    {iconSymbol("LayoutDashboard")}
+                  </span>
                 </div>
+              </section>
+
+              {canViewCampusSummary && (
+                <>
+                  {summaryLoading && (
+                    <div className="info-banner">
+                      Loading dashboard statistics...
+                    </div>
+                  )}
+
+                  {summaryError && (
+                    <div className="info-banner">{summaryError}</div>
+                  )}
+
+                  {summary && (
+                    <section className="overview-section">
+                      <div className="overview-section-heading">
+                        <div>
+                          <p className="eyebrow">CAMPUS SNAPSHOT</p>
+                          <h2>Key statistics</h2>
+                        </div>
+
+                        <span className="section-caption">
+                          Current dashboard summary
+                        </span>
+                      </div>
+
+                      <div className="stats-grid">
+                        {dashboardCards
+                          .filter((card) => summary[card.key] !== undefined)
+                          .map((card) => {
+                            const pageTargets = {
+                              total_users: ["User Management"],
+                              total_rooms: ["Room & Lab Booking"],
+                              pending_bookings: ["Room & Lab Booking"],
+                              pending_staff_requests: [
+                                "Staff Requests",
+                                "My Requests",
+                              ],
+                              open_complaints: ["Complaints"],
+                              pending_requisitions: ["Requisitions"],
+                              pending_events: ["Event Approvals", "Events"],
+                            };
+
+                            const targetPage = pageTargets[card.key]?.find(
+                              (page) =>
+                                uniqueMenuItems.some(
+                                  (item) => item[0] === page,
+                                ),
+                            );
+
+                            if (!targetPage) return null;
+
+                            return (
+                              <button
+                                type="button"
+                                className="stat-card stat-card-button"
+                                key={card.key}
+                                onClick={() => setActivePage(targetPage)}
+                                aria-label={`View ${card.label}`}
+                              >
+                                <div className={`stat-icon ${card.color}`}>
+                                  {iconSymbol(card.icon)}
+                                </div>
+
+                                <div className="stat-label">{card.label}</div>
+
+                                <div className="stat-value">
+                                  {summary[card.key] ?? 0}
+                                </div>
+
+                                <span className="stat-card-hint">
+                                  View details →
+                                </span>
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </section>
+                  )}
+                </>
               )}
 
-              {summaryError && (
-                <div className="info-banner">{summaryError}</div>
-              )}
-
-              {summary && (
-                <section className="stats-grid">
-                  {dashboardCards
-                    .filter((card) => summary[card.key] !== undefined)
-                    .map((card) => {
-                      const pageTargets = {
-                        total_users: ["User Management"],
-                        total_rooms: ["Room & Lab Booking"],
-                        pending_bookings: ["Room & Lab Booking"],
-                        pending_staff_requests: [
-                          "Staff Requests",
-                          "My Requests",
-                        ],
-                        open_complaints: ["Complaints"],
-                        pending_requisitions: ["Requisitions"],
-                        pending_events: ["Event Approvals", "Events"],
-                      };
-
-                      const targetPage = pageTargets[card.key]?.find((page) =>
-                        uniqueMenuItems.some((item) => item[0] === page),
-                      );
-
-                      if (!targetPage) return null;
-
-                      return (
-                        <button
-                          type="button"
-                          className="stat-card stat-card-button"
-                          key={card.key}
-                          onClick={() => setActivePage(targetPage)}
-                          aria-label={`View ${card.label}`}
-                        >
-                          <div className={`stat-icon ${card.color}`}>
-                            {iconSymbol(card.icon)}
-                          </div>
-
-                          <div className="stat-label">{card.label}</div>
-                          <div className="stat-value">
-                            {summary[card.key] ?? 0}
-                          </div>
-                          <span className="stat-card-hint">View details →</span>
-                        </button>
-                      );
-                    })}
-                </section>
-              )}
-
-              {/* STAFF: Individual assigned-work overview */}
               {roleCodes.includes("STAFF") && (
-                <section className="assigned-work-section">
-                  <div className="section-heading">
+                <section className="overview-section assigned-work-section">
+                  <div className="overview-section-heading">
                     <div>
-                      <p className="eyebrow">YOUR TASKS</p>
-                      <h2>My Assigned Work</h2>
+                      <p className="eyebrow">YOUR RESPONSIBILITIES</p>
+                      <h2>My assigned work</h2>
                     </div>
 
                     <button
@@ -738,7 +871,7 @@ function App() {
                   )}
 
                   {!assignedWorkLoading && !assignedWorkError && (
-                    <div className="stats-grid">
+                    <div className="stats-grid assigned-stats-grid">
                       {[
                         {
                           key: "total",
@@ -784,18 +917,65 @@ function App() {
                 </section>
               )}
 
-              <section className="dashboard-lower">
-                <article className="welcome-card">
+              <section className="overview-section">
+                <div className="overview-section-heading">
+                  <div>
+                    <p className="eyebrow">QUICK ACCESS</p>
+                    <h2>Frequently used services</h2>
+                  </div>
+
+                  <span className="section-caption">
+                    Choose a service to get started
+                  </span>
+                </div>
+
+                <div className="quick-actions-grid">
+                  {dashboardActions.map(([page, icon, description]) => (
+                    <button
+                      type="button"
+                      className="quick-action-card"
+                      key={page}
+                      onClick={() => setActivePage(page)}
+                    >
+                      <span className="quick-action-icon">
+                        {iconSymbol(icon)}
+                      </span>
+
+                      <span className="quick-action-content">
+                        <strong>{page}</strong>
+                        <span>{description}</span>
+                      </span>
+
+                      <span className="quick-action-arrow">→</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="overview-bottom-grid">
+                <article className="workspace-card">
+                  <div className="workspace-card-icon">
+                    {iconSymbol("LayoutDashboard")}
+                  </div>
+
                   <p className="eyebrow">YOUR WORKSPACE</p>
-                  <h2>Everything in one place.</h2>
-                  <p>
-                    Use the navigation menu to access campus services, manage
-                    requests and track activities.
-                  </p>
+
+                  <h2>{dashboardProfile.workspaceTitle}</h2>
+
+                  <p>{dashboardProfile.workspaceDescription}</p>
                 </article>
 
-                <article className="account-card">
-                  <h2>Account Overview</h2>
+                <article className="account-card overview-account-card">
+                  <div className="account-card-heading">
+                    <div>
+                      <p className="eyebrow">PROFILE DETAILS</p>
+                      <h2>Account overview</h2>
+                    </div>
+
+                    <div className="account-profile-avatar">
+                      {user.full_name?.charAt(0)?.toUpperCase()}
+                    </div>
+                  </div>
 
                   <div className="account-detail">
                     <span>Name</span>
@@ -813,14 +993,14 @@ function App() {
                   </div>
 
                   <div className="account-detail">
-                    <span>Status</span>
+                    <span>Account status</span>
                     <strong className="active-status">
                       {user.account_status}
                     </strong>
                   </div>
                 </article>
               </section>
-            </>
+            </div>
           ) : (
             <section className="module-placeholder">
               <div className="placeholder-icon">▦</div>
@@ -852,6 +1032,8 @@ function iconSymbol(name) {
     Building2: "▤",
     CalendarDays: "▦",
     ClipboardList: "▤",
+    FileText: "▤",
+    AlertCircle: "!",
     Wrench: "⚒",
     ShoppingCart: "🛒",
     CalendarCheck: "✓",
