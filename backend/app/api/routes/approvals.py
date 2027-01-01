@@ -7,10 +7,12 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_current_user
 from app.api.permissions import require_permission
 from app.db.database import get_db
+
 from app.models import (
     User,
     UserRole,
     Role,
+    Department,
     ApprovalWorkflow,
     ApprovalStep,
     ApprovalInstance,
@@ -19,13 +21,19 @@ from app.models import (
     ResourceRequisition,
     EventApproval,
 )
+
 from app.schemas.approval import (
     ApprovalWorkflowCreate,
     ApprovalInstanceCreate,
     ApprovalActionCreate,
 )
+
 from app.services.notifications import create_notification
-from app.services.approval_workflows import notify_step_approvers
+
+from app.services.approval_workflows import (
+    notify_step_approvers,
+    start_configured_approval,
+)
 
 
 router = APIRouter(
@@ -34,6 +42,7 @@ router = APIRouter(
 )
 
 
+# Maps approval subject types to their database models and primary keys.
 SUBJECT_MODELS = {
     "STAFF_REQUEST": (StaffRequest, "request_id"),
     "REQUISITION": (ResourceRequisition, "requisition_id"),
@@ -67,8 +76,23 @@ def get_subject(db: Session, subject_type: str, subject_id: int):
     return subject
 
 
+def get_subject_department_id(
+    db: Session,
+    subject_type: str,
+    subject_id: int,
+) -> int | None:
+    subject = get_subject(db, subject_type, subject_id)
+
+    submitter = (
+        db.query(User)
+        .filter(User.user_id == subject.user_id)
+        .first()
+    )
+
+    return submitter.department_id if submitter else None
+
+
 def get_first_available_value(subject, fields):
-    """Return the first non-empty value from the supplied model attributes."""
     for field in fields:
         value = getattr(subject, field, None)
 
@@ -78,11 +102,10 @@ def get_first_available_value(subject, fields):
     return None
 
 
-def get_approval_subject_details(subject_type: str, subject):
-    """
-    Extract submission information without assuming every subject model
-    contains exactly the same fields.
-    """
+def get_approval_subject_details(
+    subject_type: str,
+    subject,
+):
     field_map = {
         "STAFF_REQUEST": [
             ("Subject", ("subject", "title", "request_title")),
@@ -121,7 +144,9 @@ def get_approval_subject_details(subject_type: str, subject):
 
     details = []
 
-    for label, candidates in field_map.get(subject_type.upper(), []):
+    for label, candidates in field_map.get(
+        subject_type.upper(), []
+    ):
         value = get_first_available_value(subject, candidates)
 
         if value is not None:
@@ -134,7 +159,6 @@ def get_approval_subject_details(subject_type: str, subject):
 
 
 def is_admin_user(db: Session, user: User) -> bool:
-    """Check whether the user has an active Administrator role."""
     return (
         db.query(UserRole)
         .join(Role, Role.role_id == UserRole.role_id)
@@ -148,22 +172,38 @@ def is_admin_user(db: Session, user: User) -> bool:
     )
 
 
+def is_hod_user(db: Session, user: User) -> bool:
+    return (
+        db.query(UserRole)
+        .join(Role, Role.role_id == UserRole.role_id)
+        .filter(
+            UserRole.user_id == user.user_id,
+            Role.role_code == "HOD",
+            Role.is_active.is_(True),
+        )
+        .first()
+        is not None
+    )
+
+
 def can_user_act_on_step(
     db: Session,
     step: ApprovalStep | None,
     user: User,
+    subject_department_id: int | None = None,
 ) -> bool:
-    """Check whether a user can act on a step, including admin override."""
     if not step:
         return False
 
-    # Administrators can act on any active approval step.
     if is_admin_user(db, user):
         return True
 
-    if step.approver_user_id:
-        authorized = step.approver_user_id == user.user_id
-    else:
+    if step.approver_user_id is not None:
+        authorized = (
+            step.approver_user_id == user.user_id
+        )
+
+    elif step.approver_role_id is not None:
         authorized = (
             db.query(UserRole)
             .join(Role, Role.role_id == UserRole.role_id)
@@ -176,10 +216,111 @@ def can_user_act_on_step(
             is not None
         )
 
-    if step.department_id and user.department_id != step.department_id:
+    else:
         authorized = False
 
-    return authorized
+    if not authorized:
+        return False
+
+    if step.department_id is not None:
+        if (
+            user.department_id != step.department_id
+            or subject_department_id != step.department_id
+        ):
+            return False
+
+    if is_hod_user(db, user):
+        return (
+            user.department_id is not None
+            and user.department_id == subject_department_id
+        )
+
+    return True
+
+
+def enforce_requisition_spending_limit(
+    db: Session,
+    subject: ResourceRequisition,
+    subject_department_id: int | None,
+    current_user: User,
+):
+    if is_admin_user(db, current_user):
+        return
+
+    if not is_hod_user(db, current_user):
+        return
+
+    department = (
+        db.query(Department)
+        .filter(
+            Department.department_id == subject_department_id
+        )
+        .first()
+    )
+
+    amount = subject.estimated_cost
+
+    if (
+        department is None
+        or department.spending_limit is None
+        or amount is None
+        or amount > department.spending_limit
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "This requisition requires Admin approval "
+                "because its cost or spending limit is missing "
+                "or the department limit has been exceeded."
+            ),
+        )
+
+
+def can_view_instance(
+    db: Session,
+    instance: ApprovalInstance,
+    current_user: User,
+    subject_department_id: int | None,
+) -> bool:
+    if is_admin_user(db, current_user):
+        return True
+
+    if instance.initiated_by == current_user.user_id:
+        return True
+
+    if instance.subject_type.upper() == "REQUISITION":
+        current_step = (
+            db.query(ApprovalStep)
+            .filter(
+                ApprovalStep.step_id == instance.current_step_id
+            )
+            .first()
+        )
+
+        return can_user_act_on_step(
+            db,
+            current_step,
+            current_user,
+            subject_department_id,
+        )
+
+    workflow_steps = (
+        db.query(ApprovalStep)
+        .filter(
+            ApprovalStep.workflow_id == instance.workflow_id
+        )
+        .all()
+    )
+
+    return any(
+        can_user_act_on_step(
+            db,
+            step,
+            current_user,
+            subject_department_id,
+        )
+        for step in workflow_steps
+    )
 
 
 @router.post("/workflows", status_code=201)
@@ -190,6 +331,13 @@ def create_workflow(
     ),
     db: Session = Depends(get_db),
 ):
+    # Workflow configuration is restricted to Admin.
+    if not is_admin_user(db, current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only Admin can create approval workflows.",
+        )
+
     module_code = data.module_code.upper()
 
     if module_code not in SUBJECT_MODELS:
@@ -211,9 +359,15 @@ def create_workflow(
         raise HTTPException(
             status_code=409,
             detail=(
-                f"An active approval workflow already exists for "
-                f"{module_code}. Deactivate it before creating another."
+                f"An active workflow already exists for "
+                f"{module_code}."
             ),
+        )
+
+    if not data.steps:
+        raise HTTPException(
+            status_code=400,
+            detail="At least one approval step is required.",
         )
 
     orders = [step.step_order for step in data.steps]
@@ -225,16 +379,34 @@ def create_workflow(
         )
 
     for step in data.steps:
-        if bool(step.approver_user_id) == bool(step.approver_role_id):
+        if (
+            (step.approver_user_id is not None)
+            == (step.approver_role_id is not None)
+        ):
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    "Each step must specify either an approver user "
-                    "or an approver role."
+                    "Each step must specify either an approver "
+                    "user or an approver role."
                 ),
             )
 
-        if step.approver_user_id:
+        if step.department_id is not None:
+            department = (
+                db.query(Department)
+                .filter(
+                    Department.department_id == step.department_id
+                )
+                .first()
+            )
+
+            if not department:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Specified department does not exist.",
+                )
+
+        if step.approver_user_id is not None:
             approver = (
                 db.query(User)
                 .filter(
@@ -247,21 +419,18 @@ def create_workflow(
             if not approver:
                 raise HTTPException(
                     status_code=400,
-                    detail=(
-                        f"Approver user {step.approver_user_id} "
-                        "does not exist or is inactive."
-                    ),
+                    detail="Approver does not exist or is inactive.",
                 )
 
             if (
-                step.department_id
+                step.department_id is not None
                 and approver.department_id != step.department_id
             ):
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        "The selected user approver does not belong "
-                        "to the specified department."
+                        "The approver does not belong to "
+                        "the specified department."
                     ),
                 )
 
@@ -278,10 +447,7 @@ def create_workflow(
             if not role:
                 raise HTTPException(
                     status_code=400,
-                    detail=(
-                        f"Approver role {step.approver_role_id} "
-                        "does not exist or is inactive."
-                    ),
+                    detail="Approver role does not exist or is inactive.",
                 )
 
     workflow = ApprovalWorkflow(
@@ -307,6 +473,7 @@ def create_workflow(
             department_id=step_data.department_id,
             is_mandatory=step_data.is_mandatory,
         )
+
         db.add(step)
 
     db.commit()
@@ -322,7 +489,9 @@ def create_workflow(
 
 @router.get("/workflows")
 def list_workflows(
-    current_user: User = Depends(require_permission("APPROVAL_VIEW")),
+    current_user: User = Depends(
+        require_permission("APPROVAL_VIEW")
+    ),
     db: Session = Depends(get_db),
 ):
     workflows = (
@@ -351,7 +520,8 @@ def list_workflows(
                 for step in (
                     db.query(ApprovalStep)
                     .filter(
-                        ApprovalStep.workflow_id == workflow.workflow_id
+                        ApprovalStep.workflow_id
+                        == workflow.workflow_id
                     )
                     .order_by(ApprovalStep.step_order)
                     .all()
@@ -392,76 +562,62 @@ def start_approval(
     if subject.user_id != current_user.user_id:
         raise HTTPException(
             status_code=403,
-            detail="You can only initiate approval for your own submission.",
+            detail=(
+                "You can only initiate approval "
+                "for your own submission."
+            ),
         )
 
     if subject.status != "PENDING":
         raise HTTPException(
             status_code=400,
-            detail="Only pending submissions can enter an approval workflow.",
+            detail="Only pending submissions can enter a workflow.",
         )
 
-    existing = (
-        db.query(ApprovalInstance)
-        .filter(
-            ApprovalInstance.subject_type == subject_type,
-            ApprovalInstance.subject_id == data.subject_id,
-            ApprovalInstance.approval_status == "IN_PROGRESS",
-        )
-        .with_for_update()
-        .first()
-    )
-
-    if existing:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "An approval workflow is already in progress "
-                "for this submission."
-            ),
-        )
-
-    first_step = (
-        db.query(ApprovalStep)
-        .filter(ApprovalStep.workflow_id == workflow.workflow_id)
-        .order_by(ApprovalStep.step_order)
-        .first()
-    )
-
-    if not first_step:
-        raise HTTPException(
-            status_code=400,
-            detail="This workflow has no approval steps.",
-        )
-
-    instance = ApprovalInstance(
-        workflow_id=workflow.workflow_id,
+    # The service handles dynamic HOD/Admin routing.
+    instance = start_configured_approval(
+        db=db,
+        module_code=subject_type,
         subject_type=subject_type,
         subject_id=data.subject_id,
-        current_step_id=first_step.step_id,
         initiated_by=current_user.user_id,
-        approval_status="IN_PROGRESS",
     )
 
-    db.add(instance)
-    db.flush()
-
-    notify_step_approvers(db, first_step, instance.instance_id)
+    if (
+        instance is None
+        or instance.workflow_id != workflow.workflow_id
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="The selected approval workflow could not be started.",
+        )
 
     db.commit()
     db.refresh(instance)
 
+    selected_step = (
+        db.query(ApprovalStep)
+        .filter(
+            ApprovalStep.step_id == instance.current_step_id
+        )
+        .first()
+    )
+
     return {
         "message": "Approval workflow started.",
         "instance_id": instance.instance_id,
-        "current_step": first_step.step_name,
+        "current_step": (
+            selected_step.step_name if selected_step else None
+        ),
         "approval_status": instance.approval_status,
     }
 
 
 @router.get("/instances")
 def list_instances(
-    current_user: User = Depends(require_permission("APPROVAL_VIEW")),
+    current_user: User = Depends(
+        require_permission("APPROVAL_VIEW")
+    ),
     db: Session = Depends(get_db),
 ):
     instances = (
@@ -471,43 +627,8 @@ def list_instances(
     )
 
     visible_instances = []
-    is_admin = is_admin_user(db, current_user)
 
     for item in instances:
-        current_step = (
-            db.query(ApprovalStep)
-            .filter(ApprovalStep.step_id == item.current_step_id)
-            .first()
-        )
-
-        can_act = (
-            item.approval_status == "IN_PROGRESS"
-            and (
-                is_admin
-                or can_user_act_on_step(db, current_step, current_user)
-            )
-        )
-
-        workflow_steps = (
-            db.query(ApprovalStep)
-            .filter(
-                ApprovalStep.workflow_id == item.workflow_id
-            )
-            .all()
-        )
-
-        can_view_history = is_admin or any(
-            can_user_act_on_step(db, step, current_user)
-            for step in workflow_steps
-        )
-
-        if (
-            item.initiated_by != current_user.user_id
-            and not can_act
-            and not can_view_history
-        ):
-            continue
-
         subject = get_subject(
             db,
             item.subject_type,
@@ -516,8 +637,38 @@ def list_instances(
 
         submitter = (
             db.query(User)
-            .filter(User.user_id == item.initiated_by)
+            .filter(User.user_id == subject.user_id)
             .first()
+        )
+
+        subject_department_id = (
+            submitter.department_id if submitter else None
+        )
+
+        if not can_view_instance(
+            db,
+            item,
+            current_user,
+            subject_department_id,
+        ):
+            continue
+
+        current_step = (
+            db.query(ApprovalStep)
+            .filter(
+                ApprovalStep.step_id == item.current_step_id
+            )
+            .first()
+        )
+
+        can_act = (
+            item.approval_status == "IN_PROGRESS"
+            and can_user_act_on_step(
+                db,
+                current_step,
+                current_user,
+                subject_department_id,
+            )
         )
 
         submitter_name = None
@@ -555,12 +706,18 @@ def list_instances(
 def take_approval_action(
     instance_id: int,
     data: ApprovalActionCreate,
-    current_user: User = Depends(require_permission("APPROVAL_ACTION")),
+    current_user: User = Depends(
+        require_permission("APPROVAL_ACTION")
+    ),
     db: Session = Depends(get_db),
 ):
     action_type = data.action_type.upper()
 
-    if action_type not in {"APPROVED", "REJECTED", "COMMENTED"}:
+    if action_type not in {
+        "APPROVED",
+        "REJECTED",
+        "COMMENTED",
+    }:
         raise HTTPException(
             status_code=400,
             detail="Action must be APPROVED, REJECTED, or COMMENTED.",
@@ -568,7 +725,9 @@ def take_approval_action(
 
     instance = (
         db.query(ApprovalInstance)
-        .filter(ApprovalInstance.instance_id == instance_id)
+        .filter(
+            ApprovalInstance.instance_id == instance_id
+        )
         .with_for_update()
         .first()
     )
@@ -587,7 +746,10 @@ def take_approval_action(
 
     step = (
         db.query(ApprovalStep)
-        .filter(ApprovalStep.step_id == instance.current_step_id)
+        .filter(
+            ApprovalStep.step_id == instance.current_step_id,
+            ApprovalStep.workflow_id == instance.workflow_id,
+        )
         .first()
     )
 
@@ -597,17 +759,42 @@ def take_approval_action(
             detail="Current approval step not found.",
         )
 
-    is_admin = is_admin_user(db, current_user)
-
-    authorized = (
-        is_admin
-        or can_user_act_on_step(db, step, current_user)
+    subject = get_subject(
+        db,
+        instance.subject_type,
+        instance.subject_id,
     )
 
-    if not authorized:
+    subject_department_id = get_subject_department_id(
+        db,
+        instance.subject_type,
+        instance.subject_id,
+    )
+
+    admin = is_admin_user(db, current_user)
+
+    if not can_user_act_on_step(
+        db,
+        step,
+        current_user,
+        subject_department_id,
+    ):
         raise HTTPException(
             status_code=403,
             detail="You are not authorized to act on this approval step.",
+        )
+
+    # Spending limits apply only to APPROVED actions.
+    # Rejection and comments remain available to authorized HODs.
+    if (
+        instance.subject_type.upper() == "REQUISITION"
+        and action_type == "APPROVED"
+    ):
+        enforce_requisition_spending_limit(
+            db=db,
+            subject=subject,
+            subject_department_id=subject_department_id,
+            current_user=current_user,
         )
 
     action = ApprovalAction(
@@ -622,13 +809,10 @@ def take_approval_action(
 
     if action_type == "COMMENTED":
         db.commit()
-        return {"message": "Comment added successfully."}
 
-    subject = get_subject(
-        db,
-        instance.subject_type,
-        instance.subject_id,
-    )
+        return {
+            "message": "Comment added successfully.",
+        }
 
     if action_type == "REJECTED":
         instance.approval_status = "REJECTED"
@@ -656,13 +840,17 @@ def take_approval_action(
     else:
         next_step = None
 
-        # Normal approvers follow the configured sequence.
-        # Administrators can make a final decision at any step.
-        if not is_admin:
+        # Requisitions have one dynamically selected final approver.
+        # Other modules retain their configured sequence.
+        if (
+            instance.subject_type.upper() != "REQUISITION"
+            and not admin
+        ):
             next_step = (
                 db.query(ApprovalStep)
                 .filter(
-                    ApprovalStep.workflow_id == instance.workflow_id,
+                    ApprovalStep.workflow_id
+                    == instance.workflow_id,
                     ApprovalStep.step_order > step.step_order,
                 )
                 .order_by(ApprovalStep.step_order)
@@ -714,12 +902,16 @@ def take_approval_action(
 @router.get("/instances/{instance_id}/history")
 def get_approval_history(
     instance_id: int,
-    current_user: User = Depends(require_permission("APPROVAL_VIEW")),
+    current_user: User = Depends(
+        require_permission("APPROVAL_VIEW")
+    ),
     db: Session = Depends(get_db),
 ):
     instance = (
         db.query(ApprovalInstance)
-        .filter(ApprovalInstance.instance_id == instance_id)
+        .filter(
+            ApprovalInstance.instance_id == instance_id
+        )
         .first()
     )
 
@@ -729,26 +921,18 @@ def get_approval_history(
             detail="Approval instance not found.",
         )
 
-    can_view = (
-        instance.initiated_by == current_user.user_id
-        or is_admin_user(db, current_user)
+    subject_department_id = get_subject_department_id(
+        db,
+        instance.subject_type,
+        instance.subject_id,
     )
 
-    if not can_view:
-        workflow_steps = (
-            db.query(ApprovalStep)
-            .filter(
-                ApprovalStep.workflow_id == instance.workflow_id
-            )
-            .all()
-        )
-
-        can_view = any(
-            can_user_act_on_step(db, step, current_user)
-            for step in workflow_steps
-        )
-
-    if not can_view:
+    if not can_view_instance(
+        db,
+        instance,
+        current_user,
+        subject_department_id,
+    ):
         raise HTTPException(
             status_code=403,
             detail="You are not authorized to view this approval history.",
@@ -756,7 +940,9 @@ def get_approval_history(
 
     actions = (
         db.query(ApprovalAction)
-        .filter(ApprovalAction.instance_id == instance_id)
+        .filter(
+            ApprovalAction.instance_id == instance_id
+        )
         .order_by(ApprovalAction.action_at)
         .all()
     )

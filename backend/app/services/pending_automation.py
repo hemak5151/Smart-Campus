@@ -1,5 +1,4 @@
-﻿
-import logging
+﻿import logging
 from datetime import datetime, timedelta
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -247,45 +246,35 @@ def get_target_users(
     role_id: int | None = None,
     user_id: int | None = None,
     department_id: int | None = None,
+    role_code: str | None = None,
 ):
     query = db.query(User).filter(
         User.account_status == "ACTIVE"
     )
 
     if user_id is not None:
+        query = query.filter(User.user_id == user_id)
 
-        query = query.filter(
-            User.user_id == user_id
-        )
-
-    elif role_id is not None:
-
+    if role_id is not None or role_code is not None:
         query = (
-            query.join(
-                UserRole,
-                User.user_id == UserRole.user_id,
-            )
-            .join(
-                Role,
-                UserRole.role_id == Role.role_id,
-            )
-            .filter(
-                UserRole.role_id == role_id,
-                Role.is_active == True,
-            )
+            query.join(UserRole, User.user_id == UserRole.user_id)
+            .join(Role, UserRole.role_id == Role.role_id)
+            .filter(Role.is_active == True)
         )
 
-    else:
+        if role_id is not None:
+            query = query.filter(UserRole.role_id == role_id)
+
+        if role_code is not None:
+            query = query.filter(Role.role_code == role_code)
+
+    if role_id is None and role_code is None and user_id is None:
         return []
 
     if department_id is not None:
-        query = query.filter(
-            User.department_id == department_id
-        )
+        query = query.filter(User.department_id == department_id)
 
-    return query.distinct().order_by(
-        User.user_id.asc()
-    ).all()
+    return query.distinct().order_by(User.user_id.asc()).all()
 
 
 # ---------------------------------------------------------
@@ -296,7 +285,7 @@ def get_assignment_workload(db: Session, user_id: int) -> int:
 
     staff_load = db.query(StaffRequest).filter(
         StaffRequest.assigned_to == user_id,
-        StaffRequest.status == "PENDING",
+        StaffRequest.status.in_(["PENDING", "APPROVED"]),
     ).count()
 
     complaint_load = db.query(MaintenanceComplaint).filter(
@@ -331,7 +320,7 @@ def process_assignment_rules(db: Session):
 
     # Staff requests
     staff_requests = db.query(StaffRequest).filter(
-        StaffRequest.status == "PENDING",
+        StaffRequest.status.in_(["PENDING", "APPROVED"]),
         StaffRequest.assigned_to.is_(None),
     ).all()
 
@@ -353,9 +342,9 @@ def process_assignment_rules(db: Session):
 
         targets = get_target_users(
             db,
-            role_id=rule.assign_to_role_id,
             user_id=rule.assign_to_user_id,
-            department_id=rule.department_id,
+            department_id=requester.department_id,
+            role_code="STAFF",
         )
         assignee = select_fair_assignee(db, targets)
 
@@ -544,7 +533,7 @@ def process_request_reminders(db: Session, now: datetime):
                 (
                     f"Your {module_code.lower().replace('_', ' ')} "
                     f"'{subject}' is still pending. "
-                    "Please follow up with the administration."
+                    f"Please follow up with the administration."
                 ),
                 notification_module,
                 record_id,
@@ -692,7 +681,7 @@ def process_escalation_rules(db: Session, now: datetime):
                             f"the configured escalation "
                             f"threshold of "
                             f"{rule.threshold_minutes} minutes. "
-                            "Please review it."
+                            f"Please review it."
                         ),
                         notification_module,
                         record_id,
@@ -804,7 +793,6 @@ def process_escalation_rules(db: Session, now: datetime):
 # SCHEDULER
 # ---------------------------------------------------------
 
-
 def check_pending_requests():
     db = SessionLocal()
 
@@ -842,7 +830,6 @@ def start_pending_scheduler():
         scheduler.start()
 
         logger.info("Pending request scheduler started.")
-
 
 
 def stop_pending_scheduler():

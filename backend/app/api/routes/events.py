@@ -32,6 +32,64 @@ VALID_EVENT_TYPES = {
 }
 
 
+# -------------------- DEPARTMENT ACCESS HELPERS --------------------
+
+def get_active_role_codes(current_user: User) -> set[str]:
+    return {
+        user_role.role.role_code
+        for user_role in current_user.user_roles
+        if user_role.role and user_role.role.is_active
+    }
+
+
+def is_user_admin(current_user: User) -> bool:
+    return bool(
+        get_active_role_codes(current_user).intersection(
+            {"ADMIN", "ADMINISTRATOR"}
+        )
+    )
+
+
+def is_user_hod(current_user: User) -> bool:
+    return "HOD" in get_active_role_codes(current_user)
+
+
+def enforce_hod_event_access(
+    db: Session,
+    current_user: User,
+    event: EventApproval,
+):
+    if is_user_admin(current_user):
+        return
+
+    if not is_user_hod(current_user):
+        return
+
+    if current_user.department_id is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Your HOD account is not assigned to a department.",
+        )
+
+    creator = db.query(User).filter(
+        User.user_id == event.user_id
+    ).first()
+
+    if creator is None or creator.department_id is None:
+        raise HTTPException(
+            status_code=403,
+            detail="The event creator is not assigned to a department.",
+        )
+
+    if creator.department_id != current_user.department_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can manage events only within your department.",
+        )
+
+
+# -------------------- EVENT APIs --------------------
+
 @router.post("/", response_model=EventResponse, status_code=201)
 def create_event(
     data: EventCreate,
@@ -98,8 +156,28 @@ def get_all_events(
     current_user: User = Depends(require_permission("EVENT_VIEW")),
     db: Session = Depends(get_db),
 ):
+    query = db.query(EventApproval)
+
+    if is_user_admin(current_user):
+        pass
+
+    elif is_user_hod(current_user):
+        if current_user.department_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Your HOD account is not assigned to a department.",
+            )
+
+        query = (
+            query
+            .join(User, EventApproval.user_id == User.user_id)
+            .filter(
+                User.department_id == current_user.department_id
+            )
+        )
+
     return (
-        db.query(EventApproval)
+        query
         .order_by(EventApproval.created_at.desc())
         .all()
     )
@@ -123,6 +201,9 @@ def update_event_status(
             status_code=404,
             detail="Event not found.",
         )
+
+    # HOD can manage only events created within their department.
+    enforce_hod_event_access(db, current_user, event)
 
     new_status = data.status.upper()
 
@@ -167,6 +248,8 @@ def update_event_status(
 
     return event
 
+
+# -------------------- MY TASKS APIs --------------------
 
 @router.get("/my-tasks", response_model=list[EventResponse])
 def get_my_event_tasks(

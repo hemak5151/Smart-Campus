@@ -32,6 +32,81 @@ VALID_CATEGORIES = {
 }
 
 
+def is_user_admin(db: Session, user_id: int) -> bool:
+    return (
+        db.query(UserRole)
+        .join(Role, Role.role_id == UserRole.role_id)
+        .filter(
+            UserRole.user_id == user_id,
+            Role.role_code.in_(["ADMIN", "ADMINISTRATOR"]),
+            Role.is_active.is_(True),
+        )
+        .first()
+        is not None
+    )
+
+
+def is_user_hod(db: Session, user_id: int) -> bool:
+    return (
+        db.query(UserRole)
+        .join(Role, Role.role_id == UserRole.role_id)
+        .filter(
+            UserRole.user_id == user_id,
+            Role.role_code == "HOD",
+            Role.is_active.is_(True),
+        )
+        .first()
+        is not None
+    )
+
+
+def get_complaint_department(
+    db: Session,
+    complaint: MaintenanceComplaint,
+) -> int:
+    requester = db.query(User).filter(
+        User.user_id == complaint.user_id
+    ).first()
+
+    if requester is None or requester.department_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="The complaint submitter is not assigned to a department.",
+        )
+
+    return requester.department_id
+
+
+def enforce_hod_complaint_access(
+    db: Session,
+    current_user: User,
+    complaint: MaintenanceComplaint,
+):
+    # Admins retain institution-wide access.
+    if is_user_admin(db, current_user.user_id):
+        return
+
+    if not is_user_hod(db, current_user.user_id):
+        return
+
+    if current_user.department_id is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Your HOD account is not assigned to a department.",
+        )
+
+    complaint_department_id = get_complaint_department(
+        db,
+        complaint,
+    )
+
+    if complaint_department_id != current_user.department_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only manage complaints from your own department.",
+        )
+
+
 @router.post("/", response_model=ComplaintResponse, status_code=201)
 def create_complaint(
     data: ComplaintCreate,
@@ -81,8 +156,37 @@ def get_all_complaints(
     current_user: User = Depends(require_permission("USER_VIEW")),
     db: Session = Depends(get_db),
 ):
+    query = db.query(MaintenanceComplaint)
+
+    # Administrators can view complaints across all departments.
+    if is_user_admin(db, current_user.user_id):
+        return (
+            query
+            .order_by(MaintenanceComplaint.created_at.desc())
+            .all()
+        )
+
+    # HODs can view complaints submitted by their own department.
+    if is_user_hod(db, current_user.user_id):
+        if current_user.department_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Your HOD account is not assigned to a department.",
+            )
+
+        query = (
+            query
+            .join(
+                User,
+                MaintenanceComplaint.user_id == User.user_id,
+            )
+            .filter(
+                User.department_id == current_user.department_id
+            )
+        )
+
     return (
-        db.query(MaintenanceComplaint)
+        query
         .order_by(MaintenanceComplaint.created_at.desc())
         .all()
     )
@@ -110,6 +214,18 @@ def assign_complaint(
             detail="Complaint not found.",
         )
 
+    # Enforce HOD department boundaries.
+    enforce_hod_complaint_access(
+        db,
+        current_user,
+        complaint,
+    )
+
+    complaint_department_id = get_complaint_department(
+        db,
+        complaint,
+    )
+
     staff = (
         db.query(User)
         .join(UserRole, UserRole.user_id == User.user_id)
@@ -117,6 +233,7 @@ def assign_complaint(
         .filter(
             User.user_id == data.assigned_to,
             User.account_status == "ACTIVE",
+            User.department_id == complaint_department_id,
             Role.role_code == "STAFF",
             Role.is_active.is_(True),
         )
@@ -126,7 +243,10 @@ def assign_complaint(
     if staff is None:
         raise HTTPException(
             status_code=400,
-            detail="Assigned user must have an active Staff account.",
+            detail=(
+                "The assigned user must be an active Staff member "
+                "belonging to the complaint's department."
+            ),
         )
 
     complaint.assigned_to = staff.user_id
@@ -161,6 +281,13 @@ def update_complaint_status(
             status_code=404,
             detail="Complaint not found.",
         )
+
+    # Enforce HOD department boundaries before changing status.
+    enforce_hod_complaint_access(
+        db,
+        current_user,
+        complaint,
+    )
 
     new_status = data.status.upper()
 

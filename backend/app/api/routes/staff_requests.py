@@ -32,6 +32,60 @@ VALID_CATEGORIES = {
 }
 
 
+# -------------------- DEPARTMENT ACCESS HELPERS --------------------
+
+def get_active_role_codes(current_user: User) -> set[str]:
+    return {
+        user_role.role.role_code
+        for user_role in current_user.user_roles
+        if user_role.role and user_role.role.is_active
+    }
+
+
+def is_user_admin(current_user: User) -> bool:
+    return bool(
+        get_active_role_codes(current_user).intersection(
+            {"ADMIN", "ADMINISTRATOR"}
+        )
+    )
+
+
+def is_user_hod(current_user: User) -> bool:
+    return "HOD" in get_active_role_codes(current_user)
+
+
+
+def enforce_hod_request_access(
+    current_user: User,
+    request: StaffRequest,
+):
+    if is_user_admin(current_user):
+        return
+
+    if not is_user_hod(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Only Admin or HOD users can manage staff requests.",
+        )
+
+    if current_user.department_id is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Your HOD account is not assigned to a department.",
+        )
+
+    if (
+        request.user is None
+        or request.user.department_id != current_user.department_id
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You can manage requests only within your department.",
+        )
+
+
+# -------------------- REQUEST APIs --------------------
+
 @router.post("/", response_model=StaffRequestResponse, status_code=201)
 def create_request(
     data: StaffRequestCreate,
@@ -83,13 +137,38 @@ def get_my_requests(
     )
 
 
+
 @router.get("/all", response_model=list[StaffRequestResponse])
 def get_all_requests(
     current_user: User = Depends(require_permission("REQUEST_VIEW")),
     db: Session = Depends(get_db),
 ):
+    query = db.query(StaffRequest)
+
+    if is_user_admin(current_user):
+        pass
+
+    elif is_user_hod(current_user):
+        if current_user.department_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Your HOD account is not assigned to a department.",
+            )
+
+        query = (
+            query
+            .join(User, StaffRequest.user_id == User.user_id)
+            .filter(User.department_id == current_user.department_id)
+        )
+
+    else:
+        raise HTTPException(
+            status_code=403,
+            detail="Only Admin or HOD users can view all staff requests.",
+        )
+
     return (
-        db.query(StaffRequest)
+        query
         .order_by(StaffRequest.created_at.desc())
         .all()
     )
@@ -104,15 +183,20 @@ def update_request_status(
     ),
     db: Session = Depends(get_db),
 ):
-    request = db.query(StaffRequest).filter(
-        StaffRequest.request_id == request_id
-    ).first()
+    request = (
+        db.query(StaffRequest)
+        .filter(StaffRequest.request_id == request_id)
+        .first()
+    )
 
     if request is None:
         raise HTTPException(
             status_code=404,
             detail="Request not found.",
         )
+
+    # Enforce department ownership before allowing HOD action.
+    enforce_hod_request_access(current_user, request)
 
     new_status = data.status.upper()
 
@@ -164,13 +248,17 @@ def get_my_staff_request_tasks(
     current_user: User = Depends(require_staff_access()),
     db: Session = Depends(get_db),
 ):
+    db.expire_all()
+
     return (
         db.query(StaffRequest)
-        .filter(StaffRequest.assigned_to == current_user.user_id)
+        .filter(
+            StaffRequest.assigned_to == current_user.user_id,
+            StaffRequest.status == "APPROVED",
+        )
         .order_by(StaffRequest.created_at.desc())
         .all()
     )
-
 
 @router.patch(
     "/my-tasks/{request_id}/status",

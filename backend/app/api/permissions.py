@@ -75,7 +75,7 @@ def require_complaint_assignment_access():
             .filter(
                 UserRole.user_id == current_user.user_id,
                 Role.is_active.is_(True),
-                Role.role_code.in_(["ADMIN", "HOD"]),
+                Role.role_code.in_(["ADMIN", "ADMINISTRATOR", "HOD"]),
             )
             .first()
         )

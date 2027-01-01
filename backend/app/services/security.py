@@ -49,6 +49,7 @@ def create_access_token(
     )
 
 
+
 def decode_access_token(token: str) -> dict | None:
     """Decode and validate an access token."""
 
@@ -60,12 +61,16 @@ def decode_access_token(token: str) -> dict | None:
         )
 
         if payload.get("type") != "access":
+            print("[JWT DEBUG] Rejected: token type is not access")
             return None
 
         if not payload.get("sub"):
+            print("[JWT DEBUG] Rejected: subject is missing")
             return None
 
+        print("[JWT DEBUG] Token decoded successfully")
         return payload
 
-    except JWTError:
+    except JWTError as exc:
+        print(f"[JWT DEBUG] Decode failure: {type(exc).__name__}: {exc}")
         return None

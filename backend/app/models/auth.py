@@ -42,6 +42,10 @@ class Department(Base):
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("1")
     )
+    spending_limit: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 2),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP, nullable=False, server_default=text("CURRENT_TIMESTAMP")
     )

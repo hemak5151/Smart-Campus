@@ -5,7 +5,12 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import get_current_user
 from app.api.permissions import require_permission, require_staff_access
 from app.db.database import get_db
-from app.models import ResourceRequisition, User
+from app.models import (
+    ResourceRequisition,
+    User,
+    UserRole,
+    Role,
+)
 from app.schemas.requisition import (
     RequisitionCreate,
     RequisitionResponse,
@@ -30,6 +35,34 @@ VALID_CATEGORIES = {
     "SOFTWARE",
     "OTHER",
 }
+
+
+def is_user_admin(db: Session, user_id: int) -> bool:
+    return (
+        db.query(UserRole)
+        .join(Role, Role.role_id == UserRole.role_id)
+        .filter(
+            UserRole.user_id == user_id,
+            Role.role_code.in_(["ADMIN", "ADMINISTRATOR"]),
+            Role.is_active.is_(True),
+        )
+        .first()
+        is not None
+    )
+
+
+def is_user_hod(db: Session, user_id: int) -> bool:
+    return (
+        db.query(UserRole)
+        .join(Role, Role.role_id == UserRole.role_id)
+        .filter(
+            UserRole.user_id == user_id,
+            Role.role_code == "HOD",
+            Role.is_active.is_(True),
+        )
+        .first()
+        is not None
+    )
 
 
 @router.post("/", response_model=RequisitionResponse, status_code=201)
@@ -90,8 +123,37 @@ def get_all_requisitions(
     current_user: User = Depends(require_permission("PURCHASE_VIEW")),
     db: Session = Depends(get_db),
 ):
+    query = db.query(ResourceRequisition)
+
+    # Administrators retain institution-wide visibility.
+    if is_user_admin(db, current_user.user_id):
+        return (
+            query
+            .order_by(ResourceRequisition.created_at.desc())
+            .all()
+        )
+
+    # HODs can only view requisitions from their own department.
+    if is_user_hod(db, current_user.user_id):
+        if current_user.department_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Your HOD account is not assigned to a department.",
+            )
+
+        query = (
+            query
+            .join(
+                User,
+                ResourceRequisition.user_id == User.user_id,
+            )
+            .filter(
+                User.department_id == current_user.department_id
+            )
+        )
+
     return (
-        db.query(ResourceRequisition)
+        query
         .order_by(ResourceRequisition.created_at.desc())
         .all()
     )
@@ -118,6 +180,30 @@ def update_requisition_status(
             status_code=404,
             detail="Requisition not found.",
         )
+
+    # Administrators have institution-wide approval authority.
+    is_admin = is_user_admin(db, current_user.user_id)
+
+    # HODs can only manage requisitions submitted by their department.
+    if not is_admin and is_user_hod(db, current_user.user_id):
+        if current_user.department_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Your HOD account is not assigned to a department.",
+            )
+
+        requester = db.query(User).filter(
+            User.user_id == requisition.user_id
+        ).first()
+
+        if (
+            requester is None
+            or requester.department_id != current_user.department_id
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="You can only manage requisitions from your own department.",
+            )
 
     new_status = data.status.upper()
 
