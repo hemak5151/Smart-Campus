@@ -17,6 +17,8 @@ from app.api.routes.notifications import router as notifications_router
 from app.api.routes.dashboard import router as dashboard_router
 from app.api.routes.analytics import router as analytics_router
 from app.api.routes.approvals import router as approvals_router
+from app.api.routes import admissions
+from app.api.routes.admission_chatbot import router as admission_chatbot_router
 
 from app.services.pending_automation import (
     start_pending_scheduler,
@@ -45,12 +47,17 @@ app.include_router(notifications_router)
 app.include_router(dashboard_router)
 app.include_router(analytics_router)
 app.include_router(approvals_router)
+app.include_router(admissions.router, prefix="/api/v1")
+app.include_router(admission_chatbot_router)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.FRONTEND_URL],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"]
+    allow_headers=["*"],
 )
 
 

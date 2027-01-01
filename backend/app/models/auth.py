@@ -1,5 +1,6 @@
 
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
@@ -12,14 +13,15 @@ from sqlalchemy import (
     TIMESTAMP,
     text,
     JSON,
+    Numeric,
 )
 from sqlalchemy.dialects.mysql import BIGINT
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.database import Base
-from decimal import Decimal
-from sqlalchemy import Numeric
-from sqlalchemy import DateTime
+from app.models.admission import AdmissionInquiry, AdmissionFollowUp
+
+
 # MySQL BIGINT UNSIGNED
 UnsignedBigInt = BIGINT(unsigned=True)
 
@@ -90,7 +92,6 @@ class User(Base):
     failed_login_attempts: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("0")
     )
-
     locked_until: Mapped[datetime | None] = mapped_column(
         DateTime, nullable=True
     )
@@ -202,6 +203,8 @@ class RolePermission(Base):
     permission = relationship(
         "Permission", back_populates="role_permissions"
     )
+
+
 class Building(Base):
     __tablename__ = "buildings"
 
@@ -231,6 +234,8 @@ class Building(Base):
     )
 
     rooms = relationship("Room", back_populates="building")
+
+
 class Room(Base):
     __tablename__ = "rooms"
 
@@ -270,6 +275,7 @@ class Room(Base):
     building = relationship("Building", back_populates="rooms")
     bookings = relationship("RoomBooking", back_populates="room")
 
+
 class RoomBooking(Base):
     __tablename__ = "room_bookings"
 
@@ -305,68 +311,54 @@ class RoomBooking(Base):
     room = relationship("Room", back_populates="bookings")
     user = relationship("User")
 
+
 class BookingConflict(Base):
     __tablename__ = "booking_conflicts"
 
     conflict_id: Mapped[int] = mapped_column(
-        UnsignedBigInt,
-        primary_key=True,
-        autoincrement=True,
+        UnsignedBigInt, primary_key=True, autoincrement=True
     )
-
     booking_id: Mapped[int | None] = mapped_column(
         UnsignedBigInt,
         ForeignKey("room_bookings.booking_id"),
         nullable=True,
     )
-
     conflicting_booking_id: Mapped[int | None] = mapped_column(
         UnsignedBigInt,
         ForeignKey("room_bookings.booking_id"),
         nullable=True,
     )
-
     resource_id: Mapped[int | None] = mapped_column(
         UnsignedBigInt,
         nullable=True,
     )
-
     conflict_type: Mapped[str] = mapped_column(
-        String(30),
-        nullable=False,
+        String(30), nullable=False
     )
-
     conflict_description: Mapped[str | None] = mapped_column(
-        Text,
-        nullable=True,
+        Text, nullable=True
     )
-
     resolution_status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
         server_default=text("'UNRESOLVED'"),
     )
-
     detected_at: Mapped[datetime] = mapped_column(
         TIMESTAMP,
         nullable=False,
         server_default=text("CURRENT_TIMESTAMP"),
     )
-
     resolved_at: Mapped[datetime | None] = mapped_column(
-        DateTime,
-        nullable=True,
+        DateTime, nullable=True
     )
 
     booking = relationship(
-        "RoomBooking",
-        foreign_keys=[booking_id],
+        "RoomBooking", foreign_keys=[booking_id]
+    )
+    conflicting_booking = relationship(
+        "RoomBooking", foreign_keys=[conflicting_booking_id]
     )
 
-    conflicting_booking = relationship(
-        "RoomBooking",
-        foreign_keys=[conflicting_booking_id],
-    )
 
 class StaffRequest(Base):
     __tablename__ = "staff_requests"
@@ -384,21 +376,13 @@ class StaffRequest(Base):
         ForeignKey("users.user_id"),
         nullable=True,
     )
-    category: Mapped[str] = mapped_column(
-        String(30), nullable=False
-    )
-    subject: Mapped[str] = mapped_column(
-        String(150), nullable=False
-    )
-    description: Mapped[str] = mapped_column(
-        Text, nullable=False
-    )
+    category: Mapped[str] = mapped_column(String(30), nullable=False)
+    subject: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, server_default=text("'PENDING'")
     )
-    remarks: Mapped[str | None] = mapped_column(
-        Text, nullable=True
-    )
+    remarks: Mapped[str | None] = mapped_column(Text, nullable=True)
     reviewed_by: Mapped[int | None] = mapped_column(
         UnsignedBigInt,
         ForeignKey("users.user_id"),
@@ -455,6 +439,8 @@ class MaintenanceComplaint(Base):
 
     complainant = relationship("User", foreign_keys=[user_id])
     assigned_user = relationship("User", foreign_keys=[assigned_to])
+
+
 class ResourceRequisition(Base):
     __tablename__ = "resource_requisitions"
 
@@ -496,6 +482,8 @@ class ResourceRequisition(Base):
     requester = relationship("User", foreign_keys=[user_id])
     reviewer = relationship("User", foreign_keys=[reviewed_by])
     assigned_user = relationship("User", foreign_keys=[assigned_to])
+
+
 class EventApproval(Base):
     __tablename__ = "event_approvals"
 
@@ -543,6 +531,8 @@ class EventApproval(Base):
     requester = relationship("User", foreign_keys=[user_id])
     reviewer = relationship("User", foreign_keys=[reviewed_by])
     assigned_user = relationship("User", foreign_keys=[assigned_to])
+
+
 class Notification(Base):
     __tablename__ = "notifications"
 
@@ -587,6 +577,8 @@ class Notification(Base):
     )
 
     recipient = relationship("User", foreign_keys=[recipient_id])
+
+
 class ApprovalWorkflow(Base):
     __tablename__ = "approval_workflows"
 
@@ -682,7 +674,9 @@ class ApprovalAction(Base):
         nullable=False,
     )
     step_id: Mapped[int] = mapped_column(
-        UnsignedBigInt, ForeignKey("approval_steps.step_id"), nullable=False
+        UnsignedBigInt,
+        ForeignKey("approval_steps.step_id"),
+        nullable=False,
     )
     acted_by: Mapped[int] = mapped_column(
         UnsignedBigInt, ForeignKey("users.user_id"), nullable=False
@@ -692,6 +686,7 @@ class ApprovalAction(Base):
     action_at: Mapped[datetime | None] = mapped_column(
         TIMESTAMP, nullable=True, server_default=text("CURRENT_TIMESTAMP")
     )
+
 
 class RequestCategory(Base):
     __tablename__ = "request_categories"

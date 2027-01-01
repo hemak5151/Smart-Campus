@@ -1,4 +1,3 @@
-
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,6 +13,9 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
 
     FRONTEND_URL: str = "http://localhost:5173"
+
+    GOOGLE_API_KEY: str
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
 
     model_config = SettingsConfigDict(
         env_file=".env",

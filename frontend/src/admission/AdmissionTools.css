@@ -1,0 +1,394 @@
+.admission-tools {
+  width: 100%;
+  padding: 30px 0;
+  color: #172033;
+}
+
+.admission-tools-heading {
+  margin-bottom: 26px;
+}
+
+.admission-tools-eyebrow {
+  color: #6475d8;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 2px;
+}
+
+.admission-tools-heading h2 {
+  margin: 9px 0;
+  font-size: clamp(25px, 3vw, 34px);
+  font-weight: 800;
+}
+
+.admission-tools-heading p,
+.admission-tool-description {
+  color: #687386;
+  line-height: 1.65;
+}
+
+.admission-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+  align-items: start;
+}
+
+.admission-tool-card {
+  min-width: 0;
+  padding: 26px;
+  border: 1px solid #e5e9f2;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 10px 35px rgba(25, 42, 75, 0.055);
+}
+
+.admission-tool-icon {
+  display: grid;
+  width: 43px;
+  height: 43px;
+  place-items: center;
+  border-radius: 13px;
+  background: #eef0ff;
+  color: #5968ce;
+  font-size: 22px;
+  font-weight: 800;
+}
+
+.admission-tool-card h3 {
+  margin: 17px 0 7px;
+  font-size: 21px;
+  font-weight: 750;
+}
+
+.admission-tool-description {
+  margin: 0 0 22px;
+  font-size: 13px;
+}
+
+.admission-tool-card form,
+.admission-fee-form {
+  display: grid;
+  gap: 15px;
+}
+
+.admission-tool-card label,
+.admission-fee-form label {
+  display: grid;
+  gap: 7px;
+  color: #344054;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.admission-tool-card input:not([type="checkbox"]),
+.admission-tool-card select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 43px;
+  padding: 10px 12px;
+  border: 1px solid #dce2ec;
+  border-radius: 9px;
+  outline: none;
+  background: #fff;
+  color: #172033;
+  font: inherit;
+  font-size: 13px;
+}
+
+.admission-tool-card input:focus,
+.admission-tool-card select:focus {
+  border-color: #6675db;
+  box-shadow: 0 0 0 3px rgba(102, 117, 219, 0.12);
+}
+
+.admission-subjects {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid #e8ebf2;
+  border-radius: 10px;
+}
+
+.admission-field-label {
+  grid-column: 1 / -1;
+  color: #344054;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.admission-tool-card .admission-checkbox {
+  display: flex;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.admission-checkbox input {
+  accent-color: #6675db;
+}
+
+.admission-tool-button {
+  min-height: 46px;
+  margin-top: 5px;
+  border: 0;
+  border-radius: 10px;
+  background: #5869d6;
+  color: white;
+  font-size: 14px;
+  font-weight: 750;
+  cursor: pointer;
+  transition:
+    background 0.2s ease,
+    transform 0.2s ease;
+}
+
+.admission-tool-button:hover {
+  background: #4556c0;
+  transform: translateY(-1px);
+}
+
+.admission-result {
+  margin-top: 17px;
+  padding: 15px;
+  border-radius: 10px;
+  background: #f1f4ff;
+  color: #35469d;
+  line-height: 1.6;
+}
+
+.admission-result.error {
+  background: #fff0f0;
+  color: #a83232;
+}
+
+.admission-result.review {
+  background: #f1f4ff;
+  color: #35469d;
+}
+
+.admission-result p {
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+
+.admission-tool-note {
+  margin: 17px 0 0;
+  color: #7a8495;
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+/* Fee summary */
+
+.admission-fee-summary {
+  display: grid;
+  gap: 13px;
+  margin-top: 22px;
+  padding: 18px;
+  border: 1px solid #e7eaf2;
+  border-radius: 12px;
+  background: #f6f7fc;
+}
+
+.admission-fee-summary > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: #697386;
+  font-size: 13px;
+}
+
+.admission-fee-summary strong {
+  color: #26324a;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.admission-fee-summary .admission-fee-total {
+  display: grid;
+  gap: 6px;
+  padding-top: 14px;
+  border-top: 1px solid #dfe3ee;
+}
+
+.admission-fee-total strong {
+  color: #4558c5;
+  font-size: 25px;
+}
+
+/* Four-year fee breakdown */
+
+.admission-fee-card {
+  min-width: 0;
+}
+
+.admission-breakdown-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 24px;
+  margin-bottom: 14px;
+}
+
+.admission-breakdown-header h4 {
+  margin: 0;
+  color: #26324a;
+  font-size: 17px;
+  font-weight: 750;
+}
+
+.admission-breakdown-toggle {
+  padding: 7px 10px;
+  border: 1px solid #dce2f4;
+  border-radius: 7px;
+  background: #f4f5ff;
+  color: #4558c5;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.admission-breakdown-toggle:hover {
+  background: #e9ebff;
+}
+
+.admission-year-breakdown {
+  display: grid;
+  gap: 14px;
+}
+
+.admission-year-card {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #e3e8f1;
+  border-radius: 12px;
+  background: #fafbfe;
+}
+
+.admission-year-heading,
+.admission-fee-row,
+.admission-year-total {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.admission-year-heading {
+  padding-bottom: 12px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid #e3e8f1;
+  color: #26324a;
+  font-size: 14px;
+}
+
+.admission-fee-row {
+  padding: 7px 0;
+  color: #536078;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.admission-fee-row span:last-child,
+.admission-year-heading strong:last-child,
+.admission-year-total strong {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.admission-one-time {
+  color: #3159b8;
+}
+
+.admission-year-total {
+  padding-top: 12px;
+  margin-top: 8px;
+  border-top: 1px solid #e3e8f1;
+  color: #26324a;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.admission-year-total strong {
+  color: #4558c5;
+}
+
+/* Fee schedule disclaimer */
+
+.admission-demo-disclaimer {
+  margin-top: 20px;
+  padding: 14px;
+  border: 1px solid #e8d9b2;
+  border-radius: 10px;
+  background: #fffaf0;
+  color: #725522;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.admission-demo-disclaimer strong {
+  font-weight: 750;
+}
+
+.admission-demo-disclaimer p {
+  margin: 6px 0 0;
+}
+
+/* Responsive layout */
+
+@media (max-width: 1050px) {
+  .admission-tools-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 850px) {
+  .admission-tool-card {
+    padding: 22px;
+  }
+}
+
+@media (max-width: 480px) {
+  .admission-tools {
+    padding: 20px 0;
+  }
+
+  .admission-tool-card {
+    padding: 19px;
+  }
+
+  .admission-subjects {
+    grid-template-columns: 1fr;
+  }
+
+  .admission-breakdown-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .admission-year-card {
+    padding: 12px;
+  }
+
+  .admission-fee-row {
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .admission-fee-row span:first-child {
+    min-width: 0;
+  }
+
+  .admission-fee-summary {
+    padding: 14px;
+  }
+
+  .admission-fee-total strong {
+    font-size: 22px;
+  }
+}

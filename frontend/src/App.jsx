@@ -11,6 +11,8 @@ import ApprovalWorkflowsPage from "./ApprovalWorkflowsPage";
 import ComplaintsPage from "./ComplaintsPage";
 import AnalyticsPage from "./AnalyticsPage";
 import MyTasksPage from "./MyTasksPage";
+import AdmissionPortal from "./AdmissionPortal";
+import StudentAdmission from "./StudentAdmission";
 
 const API_BASE = "http://127.0.0.1:8000/api/v1";
 const TOKEN_KEY = "smart_campus_token";
@@ -180,18 +182,28 @@ function App() {
   const [summaryError, setSummaryError] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [showStudentAdmission, setShowStudentAdmission] = useState(false);
 
   const [assignedWork, setAssignedWork] = useState({
     total: 0,
     inProgress: 0,
     completed: 0,
   });
+
   const [assignedWorkLoading, setAssignedWorkLoading] = useState(false);
   const [assignedWorkError, setAssignedWorkError] = useState("");
 
+  const [activityItems, setActivityItems] = useState([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState("");
+  const [activityRefresh, setActivityRefresh] = useState(0);
+  const [activityNow, setActivityNow] = useState(Date.now());
+
   async function fetchCurrentUser(token) {
     const response = await fetch(`${API_BASE}/auth/me`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
     });
 
     if (!response.ok) {
@@ -201,7 +213,7 @@ function App() {
     return response.json();
   }
 
-  // Restore logged-in session
+  // Restore an existing logged-in session.
   useEffect(() => {
     async function restoreSession() {
       const token = localStorage.getItem(TOKEN_KEY);
@@ -221,8 +233,9 @@ function App() {
     restoreSession();
   }, []);
 
-  // Determine the dashboard role
+  // Determine the user's assigned roles.
   const roles = user?.roles || [];
+
   const roleCodes = roles.map((role) => role.role_code);
 
   const dashboardRole = ["ADMIN", "HOD", "FACULTY", "STAFF"].find((code) =>
@@ -231,7 +244,7 @@ function App() {
 
   const canViewCampusSummary = ["ADMIN", "HOD"].includes(dashboardRole);
 
-  // Load campus dashboard summary only for ADMIN and HOD
+  // Load campus dashboard summary only for ADMIN and HOD.
   useEffect(() => {
     if (!user || !canViewCampusSummary) {
       setSummary(null);
@@ -250,7 +263,9 @@ function App() {
         const token = localStorage.getItem(TOKEN_KEY);
 
         const response = await fetch(`${API_BASE}/dashboard/summary`, {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
         });
 
         if (!response.ok) {
@@ -284,12 +299,17 @@ function App() {
     };
   }, [user, activePage, canViewCampusSummary]);
 
-  // Load individual assigned work for STAFF
+  // Load individual assigned work for STAFF.
   useEffect(() => {
     const isStaff = roleCodes.includes("STAFF");
 
     if (!user || !isStaff) {
-      setAssignedWork({ total: 0, inProgress: 0, completed: 0 });
+      setAssignedWork({
+        total: 0,
+        inProgress: 0,
+        completed: 0,
+      });
+
       setAssignedWorkError("");
       setAssignedWorkLoading(false);
       return;
@@ -314,7 +334,9 @@ function App() {
         const responses = await Promise.all(
           endpoints.map((endpoint) =>
             fetch(`${API_BASE}/${endpoint}`, {
-              headers: { Authorization: `Bearer ${token}` },
+              headers: {
+                Authorization: `Bearer ${token}`,
+              },
             }),
           ),
         );
@@ -329,19 +351,23 @@ function App() {
 
         const tasks = taskGroups.flat();
 
-        const completedStatuses = ["RESOLVED", "CLOSED", "COMPLETED"];
+        const completedStatuses = ["RESOLVED", "COMPLETED", "CLOSED"];
+        const inProgressStatuses = ["IN_PROGRESS", "IN PROGRESS"];
 
-        const counts = {
-          total: tasks.length,
-          inProgress: tasks.filter((task) => task.status === "IN_PROGRESS")
-            .length,
-          completed: tasks.filter((task) =>
-            completedStatuses.includes(task.status),
-          ).length,
-        };
+        const completed = tasks.filter((task) =>
+          completedStatuses.includes(String(task.status || "").toUpperCase()),
+        ).length;
+
+        const inProgress = tasks.filter((task) =>
+          inProgressStatuses.includes(String(task.status || "").toUpperCase()),
+        ).length;
 
         if (!cancelled) {
-          setAssignedWork(counts);
+          setAssignedWork({
+            total: tasks.length,
+            inProgress,
+            completed,
+          });
         }
       } catch (err) {
         if (!cancelled) {
@@ -359,88 +385,84 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, roleCodes.join(",")]);
 
-  const [activityItems, setActivityItems] = useState([]);
-  const [activityLoading, setActivityLoading] = useState(false);
-  const [activityError, setActivityError] = useState("");
-  const [activityRefresh, setActivityRefresh] = useState(0);
-  const [activityNow, setActivityNow] = useState(Date.now());
-
-  // Poll the authenticated unread endpoint; opening the feed never marks items read.
+  // Load recent notification activity.
   useEffect(() => {
-    if (!user) {
-      setUnreadCount(0);
+    if (!user || !roleCodes.length) {
       setActivityItems([]);
-      setActivityError("");
-      setActivityLoading(false);
       return;
     }
 
     let cancelled = false;
-    let inFlight = false;
-    const controller = new AbortController();
 
     async function loadActivity() {
-      const token = localStorage.getItem(TOKEN_KEY);
-      if (!token || inFlight) return;
-      inFlight = true;
       setActivityLoading(true);
+      setActivityError("");
+
       try {
-        const response = await fetch(`${API_BASE}/notifications/unread`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: controller.signal,
+        const token = localStorage.getItem(TOKEN_KEY);
+
+        const response = await fetch(`${API_BASE}/notifications/`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
         });
-        if (!response.ok) throw new Error("Unable to refresh activity.");
+
+        if (!response.ok) {
+          throw new Error("Unable to load recent notifications.");
+        }
+
         const data = await response.json();
-        const items = Array.isArray(data)
-          ? data
-          : data.notifications || data.items || [];
-        if (!Array.isArray(items))
-          throw new Error("Invalid notification response.");
+
         if (!cancelled) {
-          setUnreadCount(items.length);
-          setActivityItems(
-            [...items]
-              .sort(
-                (a, b) =>
-                  (Date.parse(b.created_at) || 0) -
-                  (Date.parse(a.created_at) || 0),
-              )
-              .slice(0, 5),
-          );
-          setActivityNow(Date.now());
-          setActivityError("");
+          const notifications = Array.isArray(data) ? data : data.items || [];
+
+          const unread = notifications.filter((item) => !item.is_read);
+
+          setActivityItems(unread.slice(0, 5));
         }
       } catch (err) {
-        if (!cancelled)
-          setActivityError("Unable to refresh activity. Please try again.");
+        if (!cancelled) {
+          setActivityError(err.message);
+        }
       } finally {
-        inFlight = false;
-        if (!cancelled) setActivityLoading(false);
+        if (!cancelled) {
+          setActivityLoading(false);
+        }
       }
     }
 
     loadActivity();
-    const intervalId = setInterval(loadActivity, 30000);
+
+    const interval = setInterval(() => {
+      loadActivity();
+      setActivityNow(Date.now());
+    }, 30000);
+
     return () => {
       cancelled = true;
-      controller.abort();
-      clearInterval(intervalId);
+      clearInterval(interval);
     };
-  }, [user, activePage, activityRefresh]);
+  }, [user, activityRefresh, roleCodes.join(",")]);
 
-  // Login
+  // Login.
   async function handleLogin(event) {
     event.preventDefault();
-    setError("");
+
     setLoading(true);
+    setError("");
 
     try {
       const response = await fetch(`${API_BASE}/auth/login`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email: email.trim().toLowerCase(),
+          password,
+        }),
       });
 
       const data = await response.json();
@@ -456,6 +478,7 @@ function App() {
       setUser(userData);
       setPassword("");
       setActivePage("Overview");
+      setShowStudentAdmission(false);
     } catch (err) {
       localStorage.removeItem(TOKEN_KEY);
       setError(err.message || "Unable to connect to the server.");
@@ -464,24 +487,49 @@ function App() {
     }
   }
 
-  // Logout
+  // Logout.
   function handleLogout() {
     localStorage.removeItem(TOKEN_KEY);
+
     setUser(null);
     setEmail("");
     setPassword("");
     setSummary(null);
     setSummaryError("");
-    setAssignedWork({ total: 0, inProgress: 0, completed: 0 });
+
+    setAssignedWork({
+      total: 0,
+      inProgress: 0,
+      completed: 0,
+    });
+
     setAssignedWorkError("");
     setActivePage("Overview");
     setError("");
+    setSidebarOpen(false);
+    setShowStudentAdmission(false);
+    setUnreadCount(0);
   }
 
+  // Show loading screen while checking an existing session.
   if (checkingSession) {
     return <div className="loading-screen">Loading Smart Campus...</div>;
   }
 
+  // Public student admission inquiry portal.
+  // This is accessible without logging in.
+  if (!user && showStudentAdmission) {
+    return (
+      <StudentAdmission
+        onBack={() => {
+          setShowStudentAdmission(false);
+          setError("");
+        }}
+      />
+    );
+  }
+
+  // Login screen.
   if (!user) {
     return (
       <main className="login-page">
@@ -493,10 +541,12 @@ function App() {
 
           <div className="visual-content">
             <p className="eyebrow">INTEGRATED CAMPUS MANAGEMENT</p>
+
             <h1>
               One platform.
               <br />A smarter campus.
             </h1>
+
             <p>
               Manage campus operations, resources, requests and approvals
               through one connected platform.
@@ -511,13 +561,16 @@ function App() {
         <section className="login-panel">
           <div className="login-card">
             <p className="eyebrow">WELCOME BACK</p>
+
             <h2>Sign in to your account</h2>
+
             <p className="login-description">
               Enter your credentials to access the Smart Campus portal.
             </p>
 
             <form onSubmit={handleLogin}>
               <label htmlFor="email">Email Address</label>
+
               <input
                 id="email"
                 type="email"
@@ -529,6 +582,7 @@ function App() {
               />
 
               <label htmlFor="password">Password</label>
+
               <div className="password-wrapper">
                 <input
                   id="password"
@@ -556,6 +610,46 @@ function App() {
               </button>
             </form>
 
+            <div
+              className="student-admission-entry"
+              style={{
+                marginTop: "22px",
+                paddingTop: "20px",
+                borderTop: "1px solid #e5e7eb",
+                textAlign: "center",
+              }}
+            >
+              <p
+                style={{
+                  marginBottom: "10px",
+                  color: "#64748b",
+                  fontSize: "14px",
+                }}
+              >
+                Interested in joining our campus?
+              </p>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowStudentAdmission(true);
+                  setError("");
+                }}
+                style={{
+                  width: "100%",
+                  padding: "12px 16px",
+                  border: "1px solid #2563eb",
+                  borderRadius: "8px",
+                  background: "#ffffff",
+                  color: "#2563eb",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Submit an Admission Inquiry →
+              </button>
+            </div>
+
             <p className="login-footer">
               Authorized users only. Contact your administrator for account
               assistance.
@@ -564,6 +658,11 @@ function App() {
         </section>
       </main>
     );
+  }
+
+  // Admission Officer gets the dedicated Admission Portal.
+  if (roleCodes.includes("ADMISSION")) {
+    return <AdmissionPortal user={user} onLogout={handleLogout} />;
   }
 
   const roleName = roles.map((role) => role.role_name).join(", ") || "User";
@@ -603,6 +702,7 @@ function App() {
       <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         <div className="sidebar-brand">
           <div className="brand-icon">SC</div>
+
           <div>
             <strong>Smart Campus</strong>
             <span>Management Portal</span>
@@ -622,6 +722,7 @@ function App() {
               }}
             >
               <span className="nav-symbol">{iconSymbol(icon)}</span>
+
               <span>{label}</span>
 
               {label === "Notifications" && unreadCount > 0 && (
@@ -770,6 +871,7 @@ function App() {
 
                   <div className="overview-hero-meta">
                     <span className="overview-role">{roleName}</span>
+
                     <span>
                       {new Date().toLocaleDateString("en-IN", {
                         weekday: "long",
@@ -1006,7 +1108,9 @@ function App() {
                             <strong>
                               {item.notification_title || "Campus notification"}
                             </strong>
+
                             <span>{item.message}</span>
+
                             <small>
                               {item.related_module || "General"} ·{" "}
                               {relativeActivityTime(
@@ -1020,6 +1124,7 @@ function App() {
                             className="activity-feed-dot"
                             aria-label="Unread"
                           />
+
                           <span aria-hidden="true">→</span>
                         </button>
                       ))}
@@ -1115,8 +1220,11 @@ function App() {
           ) : (
             <section className="module-placeholder">
               <div className="placeholder-icon">▦</div>
+
               <p className="eyebrow">SMART CAMPUS MODULE</p>
+
               <h1>{selectedPage?.[0] || activePage}</h1>
+
               <p>
                 This module is scheduled for frontend implementation. Its
                 backend APIs are part of the Smart Campus system.
@@ -1171,7 +1279,9 @@ function relativeActivityTime(date, now) {
   if (minutes < 1) return "Just now";
   if (minutes < 60) return `${minutes} min ago`;
   if (minutes < 1440) return `${Math.floor(minutes / 60)} hr ago`;
-  if (minutes < 10080) return `${Math.floor(minutes / 1440)} days ago`;
+  if (minutes < 10080) {
+    return `${Math.floor(minutes / 1440)} days ago`;
+  }
 
   return new Date(time).toLocaleDateString("en-IN");
 }

@@ -181,3 +181,25 @@ def update_department(
             status_code=500,
             detail="Department update failed.",
         )
+@router.get("/admission-options")
+def list_admission_department_options(
+    db: Session = Depends(get_db),
+):
+    departments = (
+        db.query(Department)
+        .filter(Department.is_active.is_(True))
+        .order_by(Department.department_name)
+        .all()
+    )
+
+    return {
+        "total": len(departments),
+        "departments": [
+            {
+                "department_id": department.department_id,
+                "department_name": department.department_name,
+                "department_code": department.department_code,
+            }
+            for department in departments
+        ],
+    }
