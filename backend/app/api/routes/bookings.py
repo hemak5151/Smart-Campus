@@ -75,33 +75,6 @@ def get_booking_department(db: Session, booking: RoomBooking):
 
     return submitter.department_id
 
-
-def enforce_hod_booking_access(
-    db: Session,
-    current_user: User,
-    booking: RoomBooking,
-):
-    if is_user_admin(current_user):
-        return
-
-    if not is_user_hod(current_user):
-        return
-
-    if current_user.department_id is None:
-        raise HTTPException(
-            status_code=403,
-            detail="Your HOD account is not assigned to a department.",
-        )
-
-    booking_department_id = get_booking_department(db, booking)
-
-    if booking_department_id != current_user.department_id:
-        raise HTTPException(
-            status_code=403,
-            detail="You can manage bookings only within your department.",
-        )
-
-
 def enforce_hod_conflict_access(
     db: Session,
     current_user: User,
@@ -119,14 +92,14 @@ def enforce_hod_conflict_access(
             detail="Your HOD account is not assigned to a department.",
         )
 
-    related_booking_ids = [
+    related_booking_ids = {
         booking_id
         for booking_id in (
             conflict.booking_id,
             conflict.conflicting_booking_id,
         )
         if booking_id is not None
-    ]
+    }
 
     if not related_booking_ids:
         raise HTTPException(
@@ -134,20 +107,23 @@ def enforce_hod_conflict_access(
             detail="This conflict is not associated with a department booking.",
         )
 
-    department_booking_exists = (
-        db.query(RoomBooking)
-        .join(User, RoomBooking.user_id == User.user_id)
-        .filter(
-            RoomBooking.booking_id.in_(related_booking_ids),
-            User.department_id == current_user.department_id,
+    department_booking_ids = {
+        row[0]
+        for row in (
+            db.query(RoomBooking.booking_id)
+            .join(User, RoomBooking.user_id == User.user_id)
+            .filter(
+                RoomBooking.booking_id.in_(related_booking_ids),
+                User.department_id == current_user.department_id,
+            )
+            .all()
         )
-        .first()
-    )
+    }
 
-    if not department_booking_exists:
+    if department_booking_ids != related_booking_ids:
         raise HTTPException(
             status_code=403,
-            detail="You can manage conflicts only involving your department's bookings.",
+            detail="You can resolve conflicts only when all associated bookings belong to your department.",
         )
 
 
