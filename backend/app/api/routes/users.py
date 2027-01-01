@@ -15,10 +15,155 @@ from app.schemas.user import (
 )
 from app.services.security import hash_password
 
+
 router = APIRouter(
     prefix="/api/v1/users",
-    tags=["User Management"]
+    tags=["User Management"],
 )
+
+
+HOD_MANAGED_ROLE_CODES = {"FACULTY", "STAFF"}
+ADMIN_ROLE_CODES = {"ADMIN", "ADMINISTRATOR"}
+
+
+def get_active_role_codes(
+    db: Session,
+    user_id: int,
+) -> set[str]:
+    rows = (
+        db.query(Role.role_code)
+        .join(UserRole, UserRole.role_id == Role.role_id)
+        .filter(
+            UserRole.user_id == user_id,
+            Role.is_active.is_(True),
+        )
+        .all()
+    )
+
+    return {role_code for (role_code,) in rows}
+
+
+def is_admin(
+    db: Session,
+    user_id: int,
+) -> bool:
+    return bool(
+        get_active_role_codes(db, user_id)
+        .intersection(ADMIN_ROLE_CODES)
+    )
+
+
+def is_hod(
+    db: Session,
+    user_id: int,
+) -> bool:
+    return "HOD" in get_active_role_codes(db, user_id)
+
+
+def is_hod_managed_user(
+    db: Session,
+    user: User,
+) -> bool:
+    if user.department_id is None:
+        return False
+
+    return (
+        db.query(UserRole)
+        .join(Role, Role.role_id == UserRole.role_id)
+        .filter(
+            UserRole.user_id == user.user_id,
+            Role.is_active.is_(True),
+            Role.role_code.in_(HOD_MANAGED_ROLE_CODES),
+        )
+        .first()
+        is not None
+    )
+
+
+def enforce_user_access(
+    db: Session,
+    current_user: User,
+    target_user: User,
+) -> None:
+    """
+    Admins can manage users institution-wide.
+    HODs can manage only Faculty and Staff in their own department.
+    Other roles retain their existing permission-based behavior.
+    """
+    if is_admin(db, current_user.user_id):
+        return
+
+    if is_hod(db, current_user.user_id):
+        if current_user.department_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Your HOD account is not assigned to a department.",
+            )
+
+        if target_user.department_id != current_user.department_id:
+            raise HTTPException(
+                status_code=403,
+                detail="You can manage users only within your department.",
+            )
+
+        if not is_hod_managed_user(db, target_user):
+            raise HTTPException(
+                status_code=403,
+                detail="HODs can manage only Faculty and Staff accounts.",
+            )
+
+
+def get_hod_user_query(
+    db: Session,
+    department_id: int,
+):
+    return (
+        db.query(User)
+        .filter(
+            User.department_id == department_id,
+            User.user_id.in_(
+                db.query(UserRole.user_id)
+                .join(Role, Role.role_id == UserRole.role_id)
+                .filter(
+                    Role.is_active.is_(True),
+                    Role.role_code.in_(HOD_MANAGED_ROLE_CODES),
+                )
+            ),
+        )
+    )
+
+
+def validate_hod_creation(
+    db: Session,
+    current_user: User,
+    department_id: int | None,
+    roles: list[Role],
+) -> int:
+    if current_user.department_id is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Your HOD account is not assigned to a department.",
+        )
+
+    if (
+        department_id is not None
+        and department_id != current_user.department_id
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You can create users only in your own department.",
+        )
+
+    if not roles or any(
+        role.role_code not in HOD_MANAGED_ROLE_CODES
+        for role in roles
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="HODs can create only Faculty or Staff accounts.",
+        )
+
+    return current_user.department_id
 
 
 @router.get("/", response_model=UserListResponse)
@@ -28,10 +173,31 @@ def list_users(
     current_user: User = Depends(require_permission("USER_VIEW")),
     db: Session = Depends(get_db),
 ):
-    total = db.query(User).count()
+    if is_admin(db, current_user.user_id):
+        query = db.query(User)
+
+    elif is_hod(db, current_user.user_id):
+        if current_user.department_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Your HOD account is not assigned to a department.",
+            )
+
+        query = get_hod_user_query(
+            db,
+            current_user.department_id,
+        )
+
+    else:
+        raise HTTPException(
+            status_code=403,
+            detail="Only Admin and HOD users can view the user directory.",
+        )
+
+    total = query.count()
 
     users = (
-        db.query(User)
+        query
         .options(
             joinedload(User.user_roles).joinedload(UserRole.role)
         )
@@ -87,7 +253,7 @@ def create_user(
     if existing_email:
         raise HTTPException(
             status_code=409,
-            detail="A user with this email already exists."
+            detail="A user with this email already exists.",
         )
 
     if data.employee_code:
@@ -98,35 +264,45 @@ def create_user(
         if existing_code:
             raise HTTPException(
                 status_code=409,
-                detail="Employee code already exists."
-            )
-
-    if data.department_id is not None:
-        from app.models import Department
-
-        department = db.query(Department).filter(
-            Department.department_id == data.department_id,
-            Department.is_active.is_(True)
-        ).first()
-
-        if department is None:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid or inactive department."
+                detail="Employee code already exists.",
             )
 
     unique_role_ids = set(data.role_ids)
 
     roles = db.query(Role).filter(
         Role.role_id.in_(unique_role_ids),
-        Role.is_active.is_(True)
+        Role.is_active.is_(True),
     ).all()
 
     if len(roles) != len(unique_role_ids):
         raise HTTPException(
             status_code=400,
-            detail="One or more role IDs are invalid or inactive."
+            detail="One or more role IDs are invalid or inactive.",
         )
+
+    department_id = data.department_id
+
+    if is_hod(db, current_user.user_id):
+        department_id = validate_hod_creation(
+            db,
+            current_user,
+            data.department_id,
+            roles,
+        )
+
+    if department_id is not None:
+        from app.models import Department
+
+        department = db.query(Department).filter(
+            Department.department_id == department_id,
+            Department.is_active.is_(True),
+        ).first()
+
+        if department is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid or inactive department.",
+            )
 
     new_user = User(
         full_name=data.full_name.strip(),
@@ -134,7 +310,7 @@ def create_user(
         password_hash=hash_password(data.password),
         employee_code=data.employee_code,
         designation=data.designation,
-        department_id=data.department_id,
+        department_id=department_id,
         account_status="ACTIVE",
         email_verified=False,
         failed_login_attempts=0,
@@ -168,7 +344,7 @@ def create_user(
         db.rollback()
         raise HTTPException(
             status_code=500,
-            detail="User creation failed."
+            detail="User creation failed.",
         )
 
 
@@ -184,28 +360,43 @@ def update_user(
     ).first()
 
     if user is None:
-        raise HTTPException(status_code=404, detail="User not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="User not found.",
+        )
+
+    enforce_user_access(db, current_user, user)
 
     updates = data.model_dump(exclude_unset=True)
 
     if not updates:
         raise HTTPException(
             status_code=400,
-            detail="No update fields provided."
+            detail="No update fields provided.",
         )
+
+    if is_hod(db, current_user.user_id):
+        if (
+            "department_id" in updates
+            and updates["department_id"] != current_user.department_id
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="HODs cannot move users to another department.",
+            )
 
     if "email" in updates and updates["email"] is not None:
         email = str(updates["email"]).lower()
 
         duplicate = db.query(User).filter(
             User.email == email,
-            User.user_id != user_id
+            User.user_id != user_id,
         ).first()
 
         if duplicate:
             raise HTTPException(
                 status_code=409,
-                detail="Email already belongs to another user."
+                detail="Email already belongs to another user.",
             )
 
         updates["email"] = email
@@ -213,13 +404,13 @@ def update_user(
     if "employee_code" in updates and updates["employee_code"]:
         duplicate = db.query(User).filter(
             User.employee_code == updates["employee_code"],
-            User.user_id != user_id
+            User.user_id != user_id,
         ).first()
 
         if duplicate:
             raise HTTPException(
                 status_code=409,
-                detail="Employee code already belongs to another user."
+                detail="Employee code already belongs to another user.",
             )
 
     if "department_id" in updates and updates["department_id"] is not None:
@@ -227,13 +418,13 @@ def update_user(
 
         department = db.query(Department).filter(
             Department.department_id == updates["department_id"],
-            Department.is_active.is_(True)
+            Department.is_active.is_(True),
         ).first()
 
         if department is None:
             raise HTTPException(
                 status_code=400,
-                detail="Invalid or inactive department."
+                detail="Invalid or inactive department.",
             )
 
     try:
@@ -260,7 +451,7 @@ def update_user(
         db.rollback()
         raise HTTPException(
             status_code=500,
-            detail="User update failed."
+            detail="User update failed.",
         )
 
 
@@ -278,13 +469,15 @@ def update_user_status(
     if user is None:
         raise HTTPException(
             status_code=404,
-            detail="User not found."
+            detail="User not found.",
         )
+
+    enforce_user_access(db, current_user, user)
 
     if user.user_id == current_user.user_id:
         raise HTTPException(
             status_code=400,
-            detail="You cannot change your own account status."
+            detail="You cannot change your own account status.",
         )
 
     target_admin_role = db.query(UserRole).join(
@@ -292,41 +485,34 @@ def update_user_status(
     ).filter(
         UserRole.user_id == user_id,
         Role.role_code == "ADMIN",
-        Role.is_active.is_(True)
+        Role.is_active.is_(True),
     ).first()
 
     if target_admin_role:
-        current_user_admin = db.query(UserRole).join(
-            Role, Role.role_id == UserRole.role_id
-        ).filter(
-            UserRole.user_id == current_user.user_id,
-            Role.role_code == "ADMIN",
-            Role.is_active.is_(True)
-        ).first()
-
-        if not current_user_admin:
+        if not is_admin(db, current_user.user_id):
             raise HTTPException(
                 status_code=403,
-                detail="Only an Administrator can change another Administrator's account status."
+                detail=(
+                    "Only an Administrator can change another "
+                    "Administrator's account status."
+                ),
             )
 
         if (
             account_status == "INACTIVE"
             and user.account_status == "ACTIVE"
         ):
-            # Shared lock prevents concurrent last-admin changes.
             admin_role_lock = db.query(Role).filter(
                 Role.role_code == "ADMIN",
-                Role.is_active.is_(True)
+                Role.is_active.is_(True),
             ).with_for_update().first()
 
             if admin_role_lock is None:
                 raise HTTPException(
                     status_code=500,
-                    detail="Administrator role configuration is missing."
+                    detail="Administrator role configuration is missing.",
                 )
 
-            # Locking read checks the latest committed active admins.
             active_admins = db.query(User).join(
                 UserRole, UserRole.user_id == User.user_id
             ).join(
@@ -334,7 +520,7 @@ def update_user_status(
             ).filter(
                 User.account_status == "ACTIVE",
                 Role.role_code == "ADMIN",
-                Role.is_active.is_(True)
+                Role.is_active.is_(True),
             ).order_by(
                 User.user_id
             ).with_for_update().all()
@@ -342,7 +528,7 @@ def update_user_status(
             if len(active_admins) <= 1:
                 raise HTTPException(
                     status_code=400,
-                    detail="Cannot deactivate the last active Administrator."
+                    detail="Cannot deactivate the last active Administrator.",
                 )
 
     user.account_status = account_status
@@ -357,14 +543,14 @@ def update_user_status(
         return {
             "message": f"User account {account_status.lower()} successfully.",
             "user_id": user.user_id,
-            "account_status": user.account_status
+            "account_status": user.account_status,
         }
 
     except Exception:
         db.rollback()
         raise HTTPException(
             status_code=500,
-            detail="Account status update failed."
+            detail="Account status update failed.",
         )
 
 
@@ -380,49 +566,56 @@ def assign_role(
     ).first()
 
     if user is None:
-        raise HTTPException(status_code=404, detail="User not found.")
+        raise HTTPException(
+            status_code=404,
+            detail="User not found.",
+        )
+
+    enforce_user_access(db, current_user, user)
 
     role = db.query(Role).filter(
         Role.role_id == data.role_id,
-        Role.is_active.is_(True)
+        Role.is_active.is_(True),
     ).first()
 
     if role is None:
         raise HTTPException(
             status_code=404,
-            detail="Role not found or inactive."
+            detail="Role not found or inactive.",
         )
 
-    if role.role_code in ("ADMIN", "HOD"):
-        current_user_admin = db.query(UserRole).join(
-            Role, Role.role_id == UserRole.role_id
-        ).filter(
-            UserRole.user_id == current_user.user_id,
-            Role.role_code == "ADMIN",
-            Role.is_active.is_(True)
-        ).first()
-
-        if not current_user_admin:
+    if is_hod(db, current_user.user_id):
+        if role.role_code not in HOD_MANAGED_ROLE_CODES:
             raise HTTPException(
                 status_code=403,
-                detail="Only an Administrator can assign Administrator or HOD roles."
+                detail="HODs can assign only Faculty or Staff roles.",
+            )
+
+    elif role.role_code in ("ADMIN", "HOD"):
+        if not is_admin(db, current_user.user_id):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Only an Administrator can assign "
+                    "Administrator or HOD roles."
+                ),
             )
 
     existing_assignment = db.query(UserRole).filter(
         UserRole.user_id == user_id,
-        UserRole.role_id == data.role_id
+        UserRole.role_id == data.role_id,
     ).first()
 
     if existing_assignment:
         raise HTTPException(
             status_code=409,
-            detail="User already has this role."
+            detail="User already has this role.",
         )
 
     try:
         assignment = UserRole(
             user_id=user_id,
-            role_id=data.role_id
+            role_id=data.role_id,
         )
 
         db.add(assignment)
@@ -432,14 +625,14 @@ def assign_role(
             "message": "Role assigned successfully.",
             "user_id": user_id,
             "role_id": role.role_id,
-            "role_name": role.role_name
+            "role_name": role.role_name,
         }
 
     except Exception:
         db.rollback()
         raise HTTPException(
             status_code=500,
-            detail="Role assignment failed."
+            detail="Role assignment failed.",
         )
 
 
@@ -457,69 +650,97 @@ def remove_user_role(
     if user is None:
         raise HTTPException(
             status_code=404,
-            detail="User not found."
+            detail="User not found.",
         )
+
+    enforce_user_access(db, current_user, user)
 
     assignment = db.query(UserRole).filter(
         UserRole.user_id == user_id,
-        UserRole.role_id == role_id
+        UserRole.role_id == role_id,
     ).first()
 
     if assignment is None:
         raise HTTPException(
             status_code=404,
-            detail="This role is not assigned to the user."
+            detail="This role is not assigned to the user.",
         )
 
     role = db.query(Role).filter(
         Role.role_id == role_id
     ).first()
 
-    if role is not None and role.role_code in ("ADMIN", "HOD"):
-        current_user_admin = db.query(UserRole).join(
-            Role, Role.role_id == UserRole.role_id
-        ).filter(
-            UserRole.user_id == current_user.user_id,
-            Role.role_code == "ADMIN",
-            Role.is_active.is_(True)
-        ).first()
+    if role is not None:
+        if is_hod(db, current_user.user_id):
+            if role.role_code not in HOD_MANAGED_ROLE_CODES:
+                raise HTTPException(
+                    status_code=403,
+                    detail="HODs can remove only Faculty or Staff roles.",
+                )
 
-        if not current_user_admin:
-            raise HTTPException(
-                status_code=403,
-                detail="Only an Administrator can remove Administrator or HOD roles."
+            remaining_managed_role = (
+                db.query(UserRole)
+                .join(Role, Role.role_id == UserRole.role_id)
+                .filter(
+                    UserRole.user_id == user_id,
+                    UserRole.role_id != role_id,
+                    Role.is_active.is_(True),
+                    Role.role_code.in_(HOD_MANAGED_ROLE_CODES),
+                )
+                .first()
             )
 
-        if role.role_code == "ADMIN" and user.account_status == "ACTIVE":
-            # Same shared lock used by update_user_status.
-            admin_role_lock = db.query(Role).filter(
-                Role.role_code == "ADMIN",
-                Role.is_active.is_(True)
-            ).with_for_update().first()
-
-            if admin_role_lock is None:
-                raise HTTPException(
-                    status_code=500,
-                    detail="Administrator role configuration is missing."
-                )
-
-            active_admins = db.query(User).join(
-                UserRole, UserRole.user_id == User.user_id
-            ).join(
-                Role, Role.role_id == UserRole.role_id
-            ).filter(
-                User.account_status == "ACTIVE",
-                Role.role_code == "ADMIN",
-                Role.is_active.is_(True)
-            ).order_by(
-                User.user_id
-            ).with_for_update().all()
-
-            if len(active_admins) <= 1:
+            if remaining_managed_role is None:
                 raise HTTPException(
                     status_code=400,
-                    detail="Cannot remove the role of the last active Administrator."
+                    detail=(
+                        "A HOD cannot remove the user's last "
+                        "Faculty or Staff role."
+                    ),
                 )
+
+        elif role.role_code in ("ADMIN", "HOD"):
+            if not is_admin(db, current_user.user_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "Only an Administrator can remove "
+                        "Administrator or HOD roles."
+                    ),
+                )
+
+            if role.role_code == "ADMIN" and user.account_status == "ACTIVE":
+                admin_role_lock = db.query(Role).filter(
+                    Role.role_code == "ADMIN",
+                    Role.is_active.is_(True),
+                ).with_for_update().first()
+
+                if admin_role_lock is None:
+                    raise HTTPException(
+                        status_code=500,
+                        detail="Administrator role configuration is missing.",
+                    )
+
+                active_admins = db.query(User).join(
+                    UserRole, UserRole.user_id == User.user_id
+                ).join(
+                    Role, Role.role_id == UserRole.role_id
+                ).filter(
+                    User.account_status == "ACTIVE",
+                    Role.role_code == "ADMIN",
+                    Role.is_active.is_(True),
+                ).order_by(
+                    User.user_id
+                ).with_for_update().all()
+
+                if len(active_admins) <= 1:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            "Cannot remove the role of the last "
+                            "active Administrator."
+                        ),
+                    )
 
     if (
         user_id == current_user.user_id
@@ -528,7 +749,7 @@ def remove_user_role(
     ):
         raise HTTPException(
             status_code=400,
-            detail="You cannot remove your own Administrator role."
+            detail="You cannot remove your own Administrator role.",
         )
 
     try:
@@ -539,14 +760,14 @@ def remove_user_role(
             "message": "Role removed successfully.",
             "user_id": user_id,
             "role_id": role_id,
-            "role_name": role.role_name if role else None
+            "role_name": role.role_name if role else None,
         }
 
     except Exception:
         db.rollback()
         raise HTTPException(
             status_code=500,
-            detail="Role removal failed."
+            detail="Role removal failed.",
         )
 
 
@@ -568,8 +789,10 @@ def get_user_by_id(
     if user is None:
         raise HTTPException(
             status_code=404,
-            detail="User not found."
+            detail="User not found.",
         )
+
+    enforce_user_access(db, current_user, user)
 
     active_roles = [
         user_role.role.role_name
