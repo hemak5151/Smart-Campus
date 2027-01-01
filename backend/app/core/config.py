@@ -14,7 +14,7 @@ class Settings(BaseSettings):
 
     FRONTEND_URL: str = "http://localhost:5173"
 
-    GOOGLE_API_KEY: str
+    GEMINI_API_KEY: str
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
 
     model_config = SettingsConfigDict(
