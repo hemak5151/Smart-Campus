@@ -82,12 +82,16 @@ def enforce_hod_complaint_access(
     current_user: User,
     complaint: MaintenanceComplaint,
 ):
-    # Admins retain institution-wide access.
+    # Admins have institution-wide access.
     if is_user_admin(db, current_user.user_id):
         return
 
+    # Only HODs can manage department complaints.
     if not is_user_hod(db, current_user.user_id):
-        return
+        raise HTTPException(
+            status_code=403,
+            detail="Only Admin or HOD users can manage complaints.",
+        )
 
     if current_user.department_id is None:
         raise HTTPException(

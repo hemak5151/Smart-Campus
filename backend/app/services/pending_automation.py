@@ -2,8 +2,9 @@
 import logging
 from datetime import datetime, timedelta
 
-from apscheduler.schedulers.background import BackgroundScheduler
+from sqlalchemy import func
 from sqlalchemy.orm import Session
+from apscheduler.schedulers.background import BackgroundScheduler
 
 from app.db.database import SessionLocal
 from app.models import (
@@ -71,6 +72,7 @@ CATEGORY_ALIASES = {
     "ADMINISTRATIVE": "Administrative",
     "ACADEMIC": "Academic Support",
     "INFRASTRUCTURE": "Infrastructure",
+    "IT": "Infrastructure",
     "IT SUPPORT": "IT Support",
     "NETWORK": "Infrastructure",
     "ELECTRICAL": "Maintenance",
@@ -176,7 +178,6 @@ def assignment_conditions_match(rule, record):
 
     for field, expected in conditions.items():
 
-        # Existing seed rules use this as metadata.
         if field == "seed_data":
             continue
 
@@ -380,6 +381,47 @@ def get_assignment_workload(
     return staff_load + complaint_load
 
 
+def get_total_assignment_count(
+    db: Session,
+    user_id: int,
+) -> int:
+
+    request_count = db.query(StaffRequest).filter(
+        StaffRequest.assigned_to == user_id
+    ).count()
+
+    complaint_count = db.query(MaintenanceComplaint).filter(
+        MaintenanceComplaint.assigned_to == user_id
+    ).count()
+
+    return request_count + complaint_count
+
+
+def get_last_assignment_time(
+    db: Session,
+    user_id: int,
+):
+    request_time = db.query(
+        func.max(StaffRequest.created_at)
+    ).filter(
+        StaffRequest.assigned_to == user_id
+    ).scalar()
+
+    complaint_time = db.query(
+        func.max(MaintenanceComplaint.created_at)
+    ).filter(
+        MaintenanceComplaint.assigned_to == user_id
+    ).scalar()
+
+    timestamps = [
+        value
+        for value in [request_time, complaint_time]
+        if value is not None
+    ]
+
+    return max(timestamps) if timestamps else datetime.min
+
+
 def select_fair_assignee(db: Session, targets):
 
     if not targets:
@@ -388,13 +430,36 @@ def select_fair_assignee(db: Session, targets):
     return min(
         targets,
         key=lambda user: (
-            get_assignment_workload(
-                db,
-                user.user_id,
-            ),
+            get_assignment_workload(db, user.user_id),
+            get_total_assignment_count(db, user.user_id),
+            get_last_assignment_time(db, user.user_id),
             user.user_id,
         ),
     )
+
+
+# ---------------------------------------------------------
+# COMPLAINT ASSIGNEES
+# ---------------------------------------------------------
+
+def get_complaint_assignees(
+    db: Session,
+    requester: User,
+):
+    if requester.department_id is None:
+        return []
+
+    targets = get_target_users(
+        db,
+        role_code="STAFF",
+        department_id=requester.department_id,
+    )
+
+    return [
+        target
+        for target in targets
+        if target.user_id != requester.user_id
+    ]
 
 
 # ---------------------------------------------------------
@@ -436,12 +501,11 @@ def process_assignment_rules(db: Session):
 
         targets = get_target_users(
             db,
+            role_code="STAFF",
             user_id=rule.assign_to_user_id,
             department_id=requester.department_id,
-            role_code="STAFF",
         )
 
-        # Never assign a request to its requester.
         targets = [
             target
             for target in targets
@@ -482,6 +546,8 @@ def process_assignment_rules(db: Session):
             ["OPEN", "IN_PROGRESS"]
         ),
         MaintenanceComplaint.assigned_to.is_(None),
+    ).order_by(
+        MaintenanceComplaint.created_at.asc()
     ).all()
 
     for record in complaints:
@@ -504,11 +570,9 @@ def process_assignment_rules(db: Session):
         if not rule:
             continue
 
-        targets = get_target_users(
+        targets = get_complaint_assignees(
             db,
-            role_id=rule.assign_to_role_id,
-            user_id=rule.assign_to_user_id,
-            department_id=rule.department_id,
+            requester,
         )
 
         assignee = select_fair_assignee(
@@ -572,7 +636,11 @@ def process_assignment_rules(db: Session):
             db,
             role_id=rule.assign_to_role_id,
             user_id=rule.assign_to_user_id,
-            department_id=rule.department_id,
+            department_id=(
+                rule.department_id
+                if rule.department_id is not None
+                else requester.department_id
+            ),
         )
 
         assignee = select_fair_assignee(
@@ -633,7 +701,11 @@ def process_assignment_rules(db: Session):
             db,
             role_id=rule.assign_to_role_id,
             user_id=rule.assign_to_user_id,
-            department_id=rule.department_id,
+            department_id=(
+                rule.department_id
+                if rule.department_id is not None
+                else requester.department_id
+            ),
         )
 
         assignee = select_fair_assignee(
@@ -660,6 +732,146 @@ def process_assignment_rules(db: Session):
         )
 
         db.flush()
+
+
+# ---------------------------------------------------------
+# ONE-TIME ACTIVE COMPLAINT REDISTRIBUTION
+# ---------------------------------------------------------
+
+def preview_active_complaint_redistribution(db: Session):
+
+    complaints = db.query(MaintenanceComplaint).filter(
+        MaintenanceComplaint.status.in_(
+            ["OPEN", "IN_PROGRESS"]
+        ),
+        MaintenanceComplaint.assigned_to.isnot(None),
+    ).order_by(
+        MaintenanceComplaint.created_at.asc()
+    ).all()
+
+    preview = []
+
+    for record in complaints:
+
+        requester = db.query(User).filter(
+            User.user_id == record.user_id
+        ).first()
+
+        if not requester:
+            continue
+
+        assignment_rule = get_matching_assignment_rule(
+            db,
+            "MAINTENANCE_COMPLAINT",
+            record.category,
+            requester.department_id,
+            record,
+        )
+
+        if not assignment_rule:
+            continue
+
+        targets = get_complaint_assignees(
+            db,
+            requester,
+        )
+
+        assignee = select_fair_assignee(
+            db,
+            targets,
+        )
+
+        if not assignee:
+            continue
+
+        preview.append({
+            "complaint_id": record.complaint_id,
+            "subject": record.subject,
+            "status": record.status,
+            "department_id": requester.department_id,
+            "previous_assignee": record.assigned_to,
+            "proposed_assignee": assignee.user_id,
+        })
+
+        # Simulate the proposed workload for subsequent records.
+        # This preview does not modify database records.
+        assignee._preview_workload = (
+            getattr(assignee, "_preview_workload", 0) + 1
+        )
+
+    return preview
+
+
+def redistribute_active_complaints(db: Session):
+
+    complaints = db.query(MaintenanceComplaint).filter(
+        MaintenanceComplaint.status.in_(
+            ["OPEN", "IN_PROGRESS"]
+        ),
+        MaintenanceComplaint.assigned_to.isnot(None),
+    ).order_by(
+        MaintenanceComplaint.created_at.asc()
+    ).all()
+
+    redistributed = 0
+
+    for record in complaints:
+
+        requester = db.query(User).filter(
+            User.user_id == record.user_id
+        ).first()
+
+        if not requester:
+            continue
+
+        assignment_rule = get_matching_assignment_rule(
+            db,
+            "MAINTENANCE_COMPLAINT",
+            record.category,
+            requester.department_id,
+            record,
+        )
+
+        if not assignment_rule:
+            continue
+
+        targets = get_complaint_assignees(
+            db,
+            requester,
+        )
+
+        assignee = select_fair_assignee(
+            db,
+            targets,
+        )
+
+        if not assignee:
+            continue
+
+        previous_assignee = record.assigned_to
+
+        if previous_assignee == assignee.user_id:
+            continue
+
+        record.assigned_to = assignee.user_id
+
+        send_notification_once(
+            db,
+            assignee.user_id,
+            "Complaint Reassigned",
+            (
+                f"Complaint '{record.subject}' "
+                f"has been reassigned to you through "
+                f"department workload balancing."
+            ),
+            "COMPLAINT",
+            record.complaint_id,
+        )
+
+        redistributed += 1
+        db.flush()
+
+    return redistributed
 
 
 # ---------------------------------------------------------
@@ -843,10 +1055,8 @@ def process_escalation_rules(
             )
 
             new_assignee = None
-
             action = rule.escalation_action
 
-            # Notify configured escalation recipients.
             if action in (
                 "NOTIFY",
                 "NOTIFY_AND_REASSIGN",
@@ -873,7 +1083,6 @@ def process_escalation_rules(
                         record_id,
                     )
 
-            # Reassignment for supported modules.
             if action in (
                 "REASSIGN",
                 "NOTIFY_AND_REASSIGN",
@@ -911,36 +1120,39 @@ def process_escalation_rules(
 
                         if assignment_rule:
 
-                            eligible_targets = (
-                                get_target_users(
+                            if isinstance(
+                                record,
+                                MaintenanceComplaint,
+                            ):
+                                eligible_targets = (
+                                    get_complaint_assignees(
+                                        db,
+                                        requester,
+                                    )
+                                )
+                            else:
+                                eligible_targets = get_target_users(
                                     db,
-                                    role_id=(
-                                        assignment_rule.assign_to_role_id
-                                    ),
+                                    role_code="STAFF",
                                     user_id=(
                                         assignment_rule.assign_to_user_id
                                     ),
                                     department_id=(
-                                        assignment_rule.department_id
+                                        requester.department_id
                                     ),
                                 )
-                            )
 
-                            # Exclude the current assignee.
-                            eligible_targets = [
-                                target
-                                for target in eligible_targets
-                                if target.user_id != record.assigned_to
-                            ]
-
-                            # A staff requester cannot be
-                            # selected as their own assignee.
-                            if isinstance(record, StaffRequest):
                                 eligible_targets = [
                                     target
                                     for target in eligible_targets
                                     if target.user_id != requester.user_id
                                 ]
+
+                            eligible_targets = [
+                                target
+                                for target in eligible_targets
+                                if target.user_id != record.assigned_to
+                            ]
 
                             assignee = select_fair_assignee(
                                 db,
@@ -950,7 +1162,6 @@ def process_escalation_rules(
                             if assignee:
 
                                 new_assignee = assignee.user_id
-
                                 record.assigned_to = new_assignee
 
                                 send_notification_once(
