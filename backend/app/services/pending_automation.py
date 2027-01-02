@@ -1,4 +1,5 @@
-﻿import logging
+﻿
+import logging
 from datetime import datetime, timedelta
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -21,22 +22,49 @@ from app.models import (
 )
 from app.services.notifications import create_notification
 
+
 logger = logging.getLogger(__name__)
 
 scheduler = BackgroundScheduler(timezone="Asia/Kolkata")
 
 REMINDER_HOURS = 24
 
+
 MODULES = [
-    (StaffRequest, "request_id", "STAFF_REQUEST", "STAFF_REQUEST",
-     "subject", ["PENDING"]),
-    (MaintenanceComplaint, "complaint_id", "MAINTENANCE_COMPLAINT",
-     "COMPLAINT", "subject", ["OPEN", "IN_PROGRESS"]),
-    (ResourceRequisition, "requisition_id", "RESOURCE_REQUISITION",
-     "REQUISITION", "item_name", ["PENDING"]),
-    (EventApproval, "event_id", "EVENT_APPROVAL",
-     "EVENT", "event_name", ["PENDING"]),
+    (
+        StaffRequest,
+        "request_id",
+        "STAFF_REQUEST",
+        "STAFF_REQUEST",
+        "subject",
+        ["PENDING"],
+    ),
+    (
+        MaintenanceComplaint,
+        "complaint_id",
+        "MAINTENANCE_COMPLAINT",
+        "COMPLAINT",
+        "subject",
+        ["OPEN", "IN_PROGRESS"],
+    ),
+    (
+        ResourceRequisition,
+        "requisition_id",
+        "RESOURCE_REQUISITION",
+        "REQUISITION",
+        "item_name",
+        ["PENDING"],
+    ),
+    (
+        EventApproval,
+        "event_id",
+        "EVENT_APPROVAL",
+        "EVENT",
+        "event_name",
+        ["PENDING"],
+    ),
 ]
+
 
 CATEGORY_ALIASES = {
     "LEAVE": "Administrative",
@@ -52,6 +80,10 @@ CATEGORY_ALIASES = {
 }
 
 
+# ---------------------------------------------------------
+# DATETIME NORMALIZATION
+# ---------------------------------------------------------
+
 def normalize_datetime(value):
     if value is None:
         return None
@@ -61,6 +93,10 @@ def normalize_datetime(value):
 
     return value
 
+
+# ---------------------------------------------------------
+# NOTIFICATIONS
+# ---------------------------------------------------------
 
 def notification_exists(
     db: Session,
@@ -86,7 +122,11 @@ def send_notification_once(
     record_id: int,
 ):
     if notification_exists(
-        db, recipient_id, module, record_id, title
+        db,
+        recipient_id,
+        module,
+        record_id,
+        title,
     ):
         return False
 
@@ -98,9 +138,14 @@ def send_notification_once(
         related_module=module,
         related_record_id=record_id,
     )
+
     db.flush()
     return True
 
+
+# ---------------------------------------------------------
+# REQUEST CATEGORY
+# ---------------------------------------------------------
 
 def get_category_id(db: Session, category_name: str):
     category = db.query(RequestCategory).filter(
@@ -173,7 +218,8 @@ def assignment_conditions_match(rule, record):
                 elif operator == "icontains":
                     matched = (
                         isinstance(actual, str)
-                        and str(value).casefold() in actual.casefold()
+                        and str(value).casefold()
+                        in actual.casefold()
                     )
 
                 else:
@@ -183,7 +229,10 @@ def assignment_conditions_match(rule, record):
                     return False
 
         else:
-            if isinstance(actual, str) and isinstance(expected, str):
+            if (
+                isinstance(actual, str)
+                and isinstance(expected, str)
+            ):
                 if actual.casefold() != expected.casefold():
                     return False
 
@@ -209,7 +258,10 @@ def get_matching_assignment_rule(
         category.strip(),
     )
 
-    category_id = get_category_id(db, mapped_category)
+    category_id = get_category_id(
+        db,
+        mapped_category,
+    )
 
     rules = db.query(AssignmentRule).filter(
         AssignmentRule.module_code == module_code,
@@ -253,39 +305,69 @@ def get_target_users(
     )
 
     if user_id is not None:
-        query = query.filter(User.user_id == user_id)
+        query = query.filter(
+            User.user_id == user_id
+        )
 
     if role_id is not None or role_code is not None:
+
         query = (
-            query.join(UserRole, User.user_id == UserRole.user_id)
-            .join(Role, UserRole.role_id == Role.role_id)
-            .filter(Role.is_active == True)
+            query.join(
+                UserRole,
+                User.user_id == UserRole.user_id,
+            )
+            .join(
+                Role,
+                UserRole.role_id == Role.role_id,
+            )
+            .filter(
+                Role.is_active == True
+            )
         )
 
         if role_id is not None:
-            query = query.filter(UserRole.role_id == role_id)
+            query = query.filter(
+                UserRole.role_id == role_id
+            )
 
         if role_code is not None:
-            query = query.filter(Role.role_code == role_code)
+            query = query.filter(
+                Role.role_code == role_code
+            )
 
-    if role_id is None and role_code is None and user_id is None:
+    if (
+        role_id is None
+        and role_code is None
+        and user_id is None
+    ):
         return []
 
     if department_id is not None:
-        query = query.filter(User.department_id == department_id)
+        query = query.filter(
+            User.department_id == department_id
+        )
 
-    return query.distinct().order_by(User.user_id.asc()).all()
+    return (
+        query.distinct()
+        .order_by(User.user_id.asc())
+        .all()
+    )
 
 
 # ---------------------------------------------------------
 # FAIR WORKLOAD DISTRIBUTION
 # ---------------------------------------------------------
 
-def get_assignment_workload(db: Session, user_id: int) -> int:
+def get_assignment_workload(
+    db: Session,
+    user_id: int,
+) -> int:
 
     staff_load = db.query(StaffRequest).filter(
         StaffRequest.assigned_to == user_id,
-        StaffRequest.status.in_(["PENDING", "APPROVED"]),
+        StaffRequest.status.in_(
+            ["PENDING", "APPROVED"]
+        ),
     ).count()
 
     complaint_load = db.query(MaintenanceComplaint).filter(
@@ -306,7 +388,10 @@ def select_fair_assignee(db: Session, targets):
     return min(
         targets,
         key=lambda user: (
-            get_assignment_workload(db, user.user_id),
+            get_assignment_workload(
+                db,
+                user.user_id,
+            ),
             user.user_id,
         ),
     )
@@ -318,13 +403,19 @@ def select_fair_assignee(db: Session, targets):
 
 def process_assignment_rules(db: Session):
 
-    # Staff requests
+    # -----------------------------------------------------
+    # STAFF REQUESTS
+    # -----------------------------------------------------
+
     staff_requests = db.query(StaffRequest).filter(
-        StaffRequest.status.in_(["PENDING", "APPROVED"]),
+        StaffRequest.status.in_(
+            ["PENDING", "APPROVED"]
+        ),
         StaffRequest.assigned_to.is_(None),
     ).all()
 
     for record in staff_requests:
+
         requester = db.query(User).filter(
             User.user_id == record.user_id
         ).first()
@@ -333,8 +424,11 @@ def process_assignment_rules(db: Session):
             continue
 
         rule = get_matching_assignment_rule(
-            db, "STAFF_REQUEST", record.category,
-            requester.department_id, record
+            db,
+            "STAFF_REQUEST",
+            record.category,
+            requester.department_id,
+            record,
         )
 
         if not rule:
@@ -346,7 +440,18 @@ def process_assignment_rules(db: Session):
             department_id=requester.department_id,
             role_code="STAFF",
         )
-        assignee = select_fair_assignee(db, targets)
+
+        # Never assign a request to its requester.
+        targets = [
+            target
+            for target in targets
+            if target.user_id != requester.user_id
+        ]
+
+        assignee = select_fair_assignee(
+            db,
+            targets,
+        )
 
         if not assignee:
             continue
@@ -354,19 +459,33 @@ def process_assignment_rules(db: Session):
         record.assigned_to = assignee.user_id
 
         send_notification_once(
-            db, assignee.user_id, "Task Assignment",
-            f"Staff request '{record.subject}' has been assigned to you under assignment rule '{rule.rule_name}'.",
-            "STAFF_REQUEST", record.request_id
+            db,
+            assignee.user_id,
+            "Task Assignment",
+            (
+                f"Staff request '{record.subject}' "
+                f"has been assigned to you under "
+                f"assignment rule '{rule.rule_name}'."
+            ),
+            "STAFF_REQUEST",
+            record.request_id,
         )
+
         db.flush()
 
-    # Maintenance complaints
+    # -----------------------------------------------------
+    # MAINTENANCE COMPLAINTS
+    # -----------------------------------------------------
+
     complaints = db.query(MaintenanceComplaint).filter(
-        MaintenanceComplaint.status.in_(["OPEN", "IN_PROGRESS"]),
+        MaintenanceComplaint.status.in_(
+            ["OPEN", "IN_PROGRESS"]
+        ),
         MaintenanceComplaint.assigned_to.is_(None),
     ).all()
 
     for record in complaints:
+
         requester = db.query(User).filter(
             User.user_id == record.user_id
         ).first()
@@ -375,8 +494,11 @@ def process_assignment_rules(db: Session):
             continue
 
         rule = get_matching_assignment_rule(
-            db, "MAINTENANCE_COMPLAINT", record.category,
-            requester.department_id, record
+            db,
+            "MAINTENANCE_COMPLAINT",
+            record.category,
+            requester.department_id,
+            record,
         )
 
         if not rule:
@@ -388,7 +510,11 @@ def process_assignment_rules(db: Session):
             user_id=rule.assign_to_user_id,
             department_id=rule.department_id,
         )
-        assignee = select_fair_assignee(db, targets)
+
+        assignee = select_fair_assignee(
+            db,
+            targets,
+        )
 
         if not assignee:
             continue
@@ -399,19 +525,31 @@ def process_assignment_rules(db: Session):
             record.status = "IN_PROGRESS"
 
         send_notification_once(
-            db, assignee.user_id, "Complaint Assigned",
-            f"Complaint '{record.subject}' has been assigned to you under assignment rule '{rule.rule_name}'.",
-            "COMPLAINT", record.complaint_id
+            db,
+            assignee.user_id,
+            "Complaint Assigned",
+            (
+                f"Complaint '{record.subject}' "
+                f"has been assigned to you under "
+                f"assignment rule '{rule.rule_name}'."
+            ),
+            "COMPLAINT",
+            record.complaint_id,
         )
+
         db.flush()
 
-    # Resource requisitions
+    # -----------------------------------------------------
+    # RESOURCE REQUISITIONS
+    # -----------------------------------------------------
+
     requisitions = db.query(ResourceRequisition).filter(
         ResourceRequisition.status == "PENDING",
         ResourceRequisition.assigned_to.is_(None),
     ).all()
 
     for record in requisitions:
+
         requester = db.query(User).filter(
             User.user_id == record.user_id
         ).first()
@@ -420,8 +558,11 @@ def process_assignment_rules(db: Session):
             continue
 
         rule = get_matching_assignment_rule(
-            db, "RESOURCE_REQUISITION", record.category,
-            requester.department_id, record
+            db,
+            "RESOURCE_REQUISITION",
+            record.category,
+            requester.department_id,
+            record,
         )
 
         if not rule:
@@ -433,7 +574,11 @@ def process_assignment_rules(db: Session):
             user_id=rule.assign_to_user_id,
             department_id=rule.department_id,
         )
-        assignee = select_fair_assignee(db, targets)
+
+        assignee = select_fair_assignee(
+            db,
+            targets,
+        )
 
         if not assignee:
             continue
@@ -441,19 +586,31 @@ def process_assignment_rules(db: Session):
         record.assigned_to = assignee.user_id
 
         send_notification_once(
-            db, assignee.user_id, "Requisition Assigned",
-            f"Resource requisition '{record.item_name}' has been assigned to you under assignment rule '{rule.rule_name}'.",
-            "REQUISITION", record.requisition_id
+            db,
+            assignee.user_id,
+            "Requisition Assigned",
+            (
+                f"Resource requisition '{record.item_name}' "
+                f"has been assigned to you under "
+                f"assignment rule '{rule.rule_name}'."
+            ),
+            "REQUISITION",
+            record.requisition_id,
         )
+
         db.flush()
 
-    # Event approvals
+    # -----------------------------------------------------
+    # EVENT APPROVALS
+    # -----------------------------------------------------
+
     events = db.query(EventApproval).filter(
         EventApproval.status == "PENDING",
         EventApproval.assigned_to.is_(None),
     ).all()
 
     for record in events:
+
         requester = db.query(User).filter(
             User.user_id == record.user_id
         ).first()
@@ -462,8 +619,11 @@ def process_assignment_rules(db: Session):
             continue
 
         rule = get_matching_assignment_rule(
-            db, "EVENT_APPROVAL", record.event_type,
-            requester.department_id, record
+            db,
+            "EVENT_APPROVAL",
+            record.event_type,
+            requester.department_id,
+            record,
         )
 
         if not rule:
@@ -475,7 +635,11 @@ def process_assignment_rules(db: Session):
             user_id=rule.assign_to_user_id,
             department_id=rule.department_id,
         )
-        assignee = select_fair_assignee(db, targets)
+
+        assignee = select_fair_assignee(
+            db,
+            targets,
+        )
 
         if not assignee:
             continue
@@ -483,10 +647,18 @@ def process_assignment_rules(db: Session):
         record.assigned_to = assignee.user_id
 
         send_notification_once(
-            db, assignee.user_id, "Event Assigned",
-            f"Event '{record.event_name}' has been assigned to you under assignment rule '{rule.rule_name}'.",
-            "EVENT", record.event_id
+            db,
+            assignee.user_id,
+            "Event Assigned",
+            (
+                f"Event '{record.event_name}' "
+                f"has been assigned to you under "
+                f"assignment rule '{rule.rule_name}'."
+            ),
+            "EVENT",
+            record.event_id,
         )
+
         db.flush()
 
 
@@ -494,7 +666,10 @@ def process_assignment_rules(db: Session):
 # PENDING REQUEST REMINDERS
 # ---------------------------------------------------------
 
-def process_request_reminders(db: Session, now: datetime):
+def process_request_reminders(
+    db: Session,
+    now: datetime,
+):
 
     for (
         model,
@@ -523,15 +698,23 @@ def process_request_reminders(db: Session, now: datetime):
             ):
                 continue
 
-            subject = getattr(record, title_field)
-            record_id = getattr(record, id_field)
+            subject = getattr(
+                record,
+                title_field,
+            )
+
+            record_id = getattr(
+                record,
+                id_field,
+            )
 
             send_notification_once(
                 db,
                 record.user_id,
                 "Pending Request Reminder",
                 (
-                    f"Your {module_code.lower().replace('_', ' ')} "
+                    f"Your "
+                    f"{module_code.lower().replace('_', ' ')} "
                     f"'{subject}' is still pending. "
                     f"Please follow up with the administration."
                 ),
@@ -544,7 +727,10 @@ def process_request_reminders(db: Session, now: datetime):
 # ESCALATION RULE PROCESSING
 # ---------------------------------------------------------
 
-def process_escalation_rules(db: Session, now: datetime):
+def process_escalation_rules(
+    db: Session,
+    now: datetime,
+):
 
     rules = db.query(EscalationRule).filter(
         EscalationRule.is_active == True
@@ -687,7 +873,7 @@ def process_escalation_rules(db: Session, now: datetime):
                         record_id,
                     )
 
-            # Reassignment for modules with assigned_to fields.
+            # Reassignment for supported modules.
             if action in (
                 "REASSIGN",
                 "NOTIFY_AND_REASSIGN",
@@ -740,11 +926,21 @@ def process_escalation_rules(db: Session, now: datetime):
                                 )
                             )
 
+                            # Exclude the current assignee.
                             eligible_targets = [
                                 target
                                 for target in eligible_targets
                                 if target.user_id != record.assigned_to
                             ]
+
+                            # A staff requester cannot be
+                            # selected as their own assignee.
+                            if isinstance(record, StaffRequest):
+                                eligible_targets = [
+                                    target
+                                    for target in eligible_targets
+                                    if target.user_id != requester.user_id
+                                ]
 
                             assignee = select_fair_assignee(
                                 db,
@@ -754,18 +950,17 @@ def process_escalation_rules(db: Session, now: datetime):
                             if assignee:
 
                                 new_assignee = assignee.user_id
+
                                 record.assigned_to = new_assignee
 
                                 send_notification_once(
                                     db,
                                     new_assignee,
-                                    (
-                                        "Task Reassigned"
-                                    ),
+                                    "Task Reassigned",
                                     (
                                         f"'{subject}' has been "
-                                        "reassigned to you through "
-                                        "the escalation process."
+                                        f"reassigned to you through "
+                                        f"the escalation process."
                                     ),
                                     notification_module,
                                     record_id,
@@ -790,34 +985,56 @@ def process_escalation_rules(db: Session, now: datetime):
 
 
 # ---------------------------------------------------------
-# SCHEDULER
+# MAIN AUTOMATION FUNCTION
 # ---------------------------------------------------------
 
 def check_pending_requests():
+
     db = SessionLocal()
 
     try:
+
         now = datetime.now()
 
         process_assignment_rules(db)
-        process_request_reminders(db, now)
-        process_escalation_rules(db, now)
+
+        process_request_reminders(
+            db,
+            now,
+        )
+
+        process_escalation_rules(
+            db,
+            now,
+        )
 
         db.commit()
 
-        logger.info("Pending request automation completed.")
+        logger.info(
+            "Pending request automation completed."
+        )
 
     except Exception:
+
         db.rollback()
-        logger.exception("Pending request automation failed.")
+
+        logger.exception(
+            "Pending request automation failed."
+        )
 
     finally:
+
         db.close()
 
+
+# ---------------------------------------------------------
+# SCHEDULER
+# ---------------------------------------------------------
 
 def start_pending_scheduler():
 
     if not scheduler.running:
+
         scheduler.add_job(
             check_pending_requests,
             trigger="interval",
@@ -829,12 +1046,17 @@ def start_pending_scheduler():
 
         scheduler.start()
 
-        logger.info("Pending request scheduler started.")
+        logger.info(
+            "Pending request scheduler started."
+        )
 
 
 def stop_pending_scheduler():
 
     if scheduler.running:
+
         scheduler.shutdown(wait=False)
 
-        logger.info("Pending request scheduler stopped.")
+        logger.info(
+            "Pending request scheduler stopped."
+        )
